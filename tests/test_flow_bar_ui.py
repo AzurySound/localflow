@@ -182,6 +182,7 @@ def test_build_pill_menu_matches_wispr_structure_and_callbacks(qtbot) -> None:
         "Quit",
         "Microphone",
         "VRAM Mode",
+        "Text cleanup",
         "Paste last transcript",
     ]
     assert all(not a.icon().isNull() for a in actions)
@@ -202,9 +203,32 @@ def test_build_pill_menu_matches_wispr_structure_and_callbacks(qtbot) -> None:
     quality_act.trigger()
     assert ("profile", "quality") in events
 
+    # Text cleanup is checkable and toggles LLM cleanup
+    cleanup_act = actions[6]
+    assert cleanup_act.isCheckable() is True
+    assert cleanup_act.isChecked() is True
+    cleanup_act.trigger()
+    assert ("llm", False) in events
+
     # Paste last transcript invokes immediate-paste callback
-    actions[6].trigger()
+    actions[7].trigger()
     assert ("paste_last", True) in events
+
+    # Russian menu & unchecked state
+    unchecked_state = QuickMenuState(
+        asr_status="ASR ready",
+        selected_mic_index=1,
+        profile="light_gpu",
+        llm_enabled=False,
+        live_preview_enabled=True,
+        show_idle_bar=True,
+        is_snoozed=False,
+    )
+    ru_menu = build_pill_menu(unchecked_state, callbacks, devices=devices, theme="dark", lang="ru")
+    ru_actions = [a for a in ru_menu.actions() if not a.isSeparator()]
+    assert ru_actions[6].text() == "Очистка текста"
+    assert ru_actions[6].isCheckable() is True
+    assert ru_actions[6].isChecked() is False
 
     light_menu = build_pill_menu(state, callbacks, devices=devices, theme="light", lang="en")
     assert "#ffffff" in light_menu.styleSheet()

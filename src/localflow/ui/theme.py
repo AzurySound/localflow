@@ -765,6 +765,10 @@ QMenu {{
 QMenu::icon {{
     padding-left: 8px;
 }}
+QMenu::indicator {{
+    width: 0px;
+    height: 0px;
+}}
 QMenu::item {{
     padding: 9px 14px 9px 12px;
     border-radius: 8px;

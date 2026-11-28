@@ -299,6 +299,13 @@ def build_pill_menu(
         profile_menu.addAction(act)
     menu.addMenu(profile_menu)
 
+    cleanup_icon = render_icon("check" if state.llm_enabled else "none", icon_color, 16)
+    cleanup_act = QAction(cleanup_icon, tr("menu.text_cleanup", lang), menu)
+    cleanup_act.setCheckable(True)
+    cleanup_act.setChecked(state.llm_enabled)
+    cleanup_act.toggled.connect(callbacks.on_toggle_llm)
+    menu.addAction(cleanup_act)
+
     menu.addSeparator()
 
     paste_cb = callbacks.on_paste_last_dictation or callbacks.on_copy_last_dictation
