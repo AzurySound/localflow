@@ -1974,6 +1974,41 @@ class SettingsWindow(QWidget):
         ux_form.addRow(self._autostart_check)
         cards_layout.addWidget(ux_card)
 
+        # Card 4.5: Voice Commands (ATC Timer)
+        timer_card, timer_form = self._make_section_card("settings.timer_hdr")
+        self._timer_cmd_check = QCheckBox(tr("settings.timer_enable", self._lang))
+        self._timer_cmd_check.setChecked(self._config.timer_commands_enabled)
+        self._bind_text(self._timer_cmd_check, "settings.timer_enable")
+        timer_form.addRow(self._timer_cmd_check)
+
+        self._atc_url_edit = QLineEdit(self._config.atc_api_url)
+        self._atc_url_edit.setPlaceholderText("http://127.0.0.1:17823")
+        self._add_form_row(timer_form, "settings.timer_url_label", self._atc_url_edit)
+
+        atc_path_row = QHBoxLayout()
+        atc_path_row.setSpacing(8)
+        self._atc_path_edit = QLineEdit(self._config.atc_launch_command)
+        self._atc_path_edit.setPlaceholderText(tr("settings.timer_path_placeholder", self._lang))
+        self._bind_placeholder(self._atc_path_edit, "settings.timer_path_placeholder")
+        atc_path_row.addWidget(self._atc_path_edit, stretch=1)
+        self._atc_browse_btn = QPushButton(tr("settings.timer_browse", self._lang))
+        self._atc_browse_btn.setObjectName("secondary")
+        self._atc_browse_btn.setSizePolicy(QSizePolicy.Policy.Fixed, QSizePolicy.Policy.Fixed)
+        self._atc_browse_btn.setCursor(Qt.CursorShape.PointingHandCursor)
+        self._bind_text(self._atc_browse_btn, "settings.timer_browse")
+        self._atc_browse_btn.clicked.connect(self._browse_atc_exe)
+        atc_path_row.addWidget(self._atc_browse_btn)
+        self._add_form_row(timer_form, "settings.timer_path_label", atc_path_row)
+
+        def _sync_timer_fields_enabled(enabled: bool) -> None:
+            self._atc_url_edit.setEnabled(enabled)
+            self._atc_path_edit.setEnabled(enabled)
+            self._atc_browse_btn.setEnabled(enabled)
+
+        self._timer_cmd_check.toggled.connect(_sync_timer_fields_enabled)
+        _sync_timer_fields_enabled(self._config.timer_commands_enabled)
+        cards_layout.addWidget(timer_card)
+
         # Card 5: Data & Models Storage Folder
         storage_card, storage_form = self._make_section_card("settings.storage_hdr")
         storage_row = QHBoxLayout()
@@ -2163,6 +2198,16 @@ class SettingsWindow(QWidget):
         self._download_model_btn.setEnabled(not self._download_active and not (downloaded and runtime_ok))
         self._delete_model_btn.setEnabled(not self._download_active and downloaded)
         self._download_recommended_btn.setEnabled(not self._download_active)
+
+    def _browse_atc_exe(self) -> None:
+        path, _ = QFileDialog.getOpenFileName(
+            self,
+            tr("settings.timer_browse_title", self._lang),
+            "",
+            "Executables (*.exe *.cmd *.bat);;All Files (*)",
+        )
+        if path:
+            self._atc_path_edit.setText(path)
 
     def _browse_custom_gguf(self) -> None:
         path, _ = QFileDialog.getOpenFileName(
@@ -2386,6 +2431,12 @@ class SettingsWindow(QWidget):
         self._restore_cb_check.setChecked(cfg.paste_restore_clipboard)
         self._sounds_check.setChecked(cfg.play_sounds)
         self._autostart_check.setChecked(cfg.autostart_enabled)
+        self._timer_cmd_check.setChecked(cfg.timer_commands_enabled)
+        self._atc_url_edit.setText(cfg.atc_api_url)
+        self._atc_path_edit.setText(cfg.atc_launch_command)
+        self._atc_url_edit.setEnabled(cfg.timer_commands_enabled)
+        self._atc_path_edit.setEnabled(cfg.timer_commands_enabled)
+        self._atc_browse_btn.setEnabled(cfg.timer_commands_enabled)
         self._show_idle_bar_check.setChecked(cfg.show_idle_bar)
         self._live_preview_check.setChecked(cfg.live_preview_enabled)
 
@@ -2462,6 +2513,9 @@ class SettingsWindow(QWidget):
                 "paste_restore_clipboard": self._restore_cb_check.isChecked(),
                 "play_sounds": self._sounds_check.isChecked(),
                 "autostart_enabled": self._autostart_check.isChecked(),
+                "timer_commands_enabled": self._timer_cmd_check.isChecked(),
+                "atc_api_url": self._atc_url_edit.text().strip() or "http://127.0.0.1:17823",
+                "atc_launch_command": self._atc_path_edit.text().strip(),
                 "show_idle_bar": self._show_idle_bar_check.isChecked(),
                 "live_preview_enabled": self._live_preview_check.isChecked(),
                 "language": language,

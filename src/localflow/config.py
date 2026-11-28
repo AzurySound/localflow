@@ -361,6 +361,11 @@ class AppConfig(BaseModel):
     notetaker_diarization_enabled: bool = True
     notetaker_loopback_device_index: int | None = None
 
+    # External Voice Commands (ATC Timer)
+    timer_commands_enabled: bool = True
+    atc_api_url: str = "http://127.0.0.1:17823"
+    atc_launch_command: str = ""
+
 
 def apply_performance_profile(
     config: AppConfig,

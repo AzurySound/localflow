@@ -849,4 +849,56 @@ def test_paste_last_dictation_and_show_settings_always_opens_settings_tab(
     assert call["restore_clipboard"] is False
 
 
+def test_timer_command_intercepts_dictation_skips_llm_and_paste(make_harness, qtbot, monkeypatch) -> None:
+    from localflow.commands import AtcCommandResult
+
+    ctrl, h = make_harness(AppConfig(language="ru", timer_commands_enabled=True, ollama_warmup_on_start=False))
+    executed = []
+
+    def fake_execute(cmd):
+        executed.append(cmd)
+        return AtcCommandResult(ok=True)
+
+    monkeypatch.setattr(ctrl._atc_client, "execute", fake_execute)
+    ctrl._asr.transcribe_fn = lambda _audio, _prompt: "Поставь таймер на 2 минуты."
+    ctrl._recorder.next_chunked_duration = 1.2
+    ctrl._recorder.next_tail_audio = np.ones(8000, dtype=np.float32) * 0.05
+
+    ctrl._hotkey.toggle_requested.emit()
+    assert ctrl._state == AppState.RECORDING
+    ctrl._hotkey.toggle_requested.emit()
+
+    qtbot.waitUntil(lambda: ctrl._state == AppState.IDLE and len(executed) == 1, timeout=3000)
+    assert executed[0].action == "set_duration"
+    assert executed[0].seconds == 120
+    assert h.ollama_requests == []
+    assert ctrl._injector.inject_calls == []
+    assert ctrl._pill._mode == PillMode.NOTICE
+    assert ctrl._pill._notice_text == "⏱ Таймер: 2 мин"
+
+    entries = ctrl._storage.list_recent(limit=1)
+    assert len(entries) == 1
+    assert entries[0].is_command is True
+    assert entries[0].style_profile == "timer_command"
+
+
+def test_timer_command_respects_disabled_setting_and_pastes_normally(make_harness, qtbot, monkeypatch) -> None:
+    ctrl, h = make_harness(
+        AppConfig(language="ru", timer_commands_enabled=False, llm_enabled=False, ollama_warmup_on_start=False)
+    )
+    executed = []
+    monkeypatch.setattr(ctrl._atc_client, "execute", lambda cmd: executed.append(cmd))
+    ctrl._asr.transcribe_fn = lambda _audio, _prompt: "Поставь таймер на 2 минуты"
+    ctrl._recorder.next_chunked_duration = 1.2
+    ctrl._recorder.next_tail_audio = np.ones(8000, dtype=np.float32) * 0.05
+
+    ctrl._hotkey.toggle_requested.emit()
+    ctrl._hotkey.toggle_requested.emit()
+
+    qtbot.waitUntil(lambda: ctrl._state == AppState.IDLE and len(ctrl._injector.inject_calls) == 1, timeout=3000)
+    assert executed == []
+    assert ctrl._injector.inject_calls[0]["text"] == "Поставь таймер на 2 минуты"
+
+
+
 

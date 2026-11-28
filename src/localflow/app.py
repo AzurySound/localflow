@@ -21,6 +21,11 @@ from localflow.audio.loopback_recorder import AudioMode, MeetingAudioRecorder
 from localflow.audio.recorder import AudioRecorder, list_input_devices
 from localflow.audio.sound_fx import play_cue
 from localflow.autostart import set_autostart_enabled
+from localflow.commands import (
+    AtcTimerClient,
+    format_timer_command_notice,
+    parse_timer_command,
+)
 from localflow.config import (
     COMMAND_WHISPER_PROMPT,
     AppConfig,
@@ -108,6 +113,7 @@ class LocalFlowController(QObject):
     _stage_polishing = Signal(str)
     _stage_injecting = Signal()
     _pipeline_done = Signal(bool, str, str, str)  # llm_fallback_needed, llm_err, final_text, raw_text
+    _timer_command_done = Signal(bool, str, str)  # ok, notice_text, raw_text
     _pipeline_empty = Signal(str)
     _pipeline_error = Signal(str)
     _profile_ready = Signal(str, object)  # profile, available_models (or None)
@@ -168,6 +174,7 @@ class LocalFlowController(QObject):
         self._injector = Win32TextInjector()
         self._asr = self._build_asr(self._config)
         self._polisher = self._build_polisher(self._config)
+        self._atc_client = self._build_atc_client(self._config)
         self._meeting_session = MeetingSession(
             storage=self._meeting_storage,
             whisper_engine=self._asr,
@@ -330,6 +337,13 @@ class LocalFlowController(QObject):
             initial_prompt=effective_prompt,
         )
 
+    @staticmethod
+    def _build_atc_client(cfg: AppConfig) -> AtcTimerClient:
+        return AtcTimerClient(
+            api_url=cfg.atc_api_url,
+            launch_command=cfg.atc_launch_command,
+        )
+
     def _build_polisher(self, cfg: AppConfig) -> OllamaPolisher | EmbeddedLlamaPolisher:
         vocab = parse_vocabulary(cfg.custom_vocabulary)
         if cfg.llm_backend == "embedded":
@@ -369,6 +383,7 @@ class LocalFlowController(QObject):
         self._stage_polishing.connect(self._on_stage_polishing)
         self._stage_injecting.connect(self._on_stage_injecting)
         self._pipeline_done.connect(self._on_pipeline_done)
+        self._timer_command_done.connect(self._on_timer_command_done)
         self._pipeline_empty.connect(self._on_pipeline_empty)
         self._pipeline_error.connect(self._on_pipeline_error)
         self._profile_ready.connect(self._apply_fetched_profile)
@@ -1252,6 +1267,7 @@ class LocalFlowController(QObject):
         lang = self._lang
         asr = self._asr
         polisher = self._polisher
+        atc_client = self._atc_client
         injector = self._injector
         storage = self._storage
 
@@ -1319,6 +1335,35 @@ class LocalFlowController(QObject):
                     )
                     self._pipeline_done.emit(False, "", final_text, raw_text)
                     return
+
+                if cfg.timer_commands_enabled:
+                    timer_cmd = parse_timer_command(raw_text)
+                    if timer_cmd is not None:
+                        res = atc_client.execute(timer_cmd)
+                        if res.ok:
+                            notice = format_timer_command_notice(timer_cmd, lang)
+                        elif res.error == "no_active_timer":
+                            notice = tr("notice.timer_no_active", lang)
+                        elif res.error == "timer_not_paused":
+                            notice = tr("notice.timer_not_paused", lang)
+                        elif res.error == "launch_not_configured":
+                            notice = tr("notice.timer_launch_missing", lang)
+                        else:
+                            notice = tr("notice.timer_error", lang)
+                        storage.add_entry(
+                            duration_sec=duration_sec,
+                            raw_text=raw_text,
+                            final_text=notice,
+                            llm_model=None,
+                            used_llm=False,
+                            app_category=window_ctx.category if window_ctx is not None else "general",
+                            app_name=window_ctx.app_name if window_ctx is not None else "",
+                            is_command=True,
+                            dict_fixes=0,
+                            style_profile="timer_command",
+                        )
+                        self._timer_command_done.emit(res.ok, notice, raw_text)
+                        return
 
                 final_text = raw_text
                 used_llm = False
@@ -1465,6 +1510,14 @@ class LocalFlowController(QObject):
             self._pill.show_notice(msg, duration_ms=2200)
         else:
             self._restore_pill_idle()
+
+    def _on_timer_command_done(self, ok: bool, notice_text: str, raw_text: str = "") -> None:
+        self._set_state(AppState.IDLE)
+        self._run_history_auto_cleanup()
+        if raw_text:
+            self._last_raw_text = raw_text
+            self._tray.set_last_raw_preview(raw_text)
+        self._pill.show_notice(notice_text, is_error=not ok, duration_ms=2400)
 
     def _on_pill_context_menu(self, global_pos: QPoint) -> None:
         state = QuickMenuState(
@@ -1646,6 +1699,7 @@ class LocalFlowController(QObject):
         self._hotkey.set_threshold_ms(new_cfg.double_tap_ms)
         self._pill.set_live_preview_enabled(new_cfg.live_preview_enabled)
         self._polisher = self._build_polisher(new_cfg)
+        self._atc_client = self._build_atc_client(new_cfg)
         self._tray.set_llm_checked(new_cfg.llm_enabled)
         self._tray.set_profile_checked(new_cfg.performance_profile)
         self._tray.set_selected_mic(new_cfg.audio_device_index)
