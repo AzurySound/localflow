@@ -1,6 +1,9 @@
 ; Inno Setup 6 script for LocalFlow thin standalone installer (per-user, no UAC admin prompt)
 #define MyAppName "LocalFlow"
-#define MyAppVersion "0.3.2"
+#define MyAppVersion "0.3.3"
+#ifndef MyAppTag
+#define MyAppTag ""
+#endif
 #define MyAppPublisher "LocalFlow"
 #define MyAppExeName "LocalFlow.exe"
 
@@ -17,7 +20,7 @@ PrivilegesRequired=lowest
 ArchitecturesAllowed=x64compatible
 ArchitecturesInstallIn64BitMode=x64compatible
 OutputDir=..\release
-OutputBaseFilename=LocalFlow-Setup-{#MyAppVersion}
+OutputBaseFilename=LocalFlow-Setup-{#MyAppVersion}{#MyAppTag}
 SetupIconFile=..\assets\localflow.ico
 UninstallDisplayIcon={app}\{#MyAppExeName}
 Compression=lzma2/max

@@ -6,7 +6,8 @@
     .\packaging\build_release.ps1 -SkipTests
 #>
 param(
-    [switch]$SkipTests
+    [switch]$SkipTests,
+    [string]$Tag = ""
 )
 
 $ErrorActionPreference = "Stop"
@@ -16,7 +17,9 @@ Set-Location $RepoRoot
 $VenvPy = Join-Path $RepoRoot ".venv\Scripts\python.exe"
 $PyInstaller = Join-Path $RepoRoot ".venv\Scripts\pyinstaller.exe"
 $Version = (& $VenvPy -c "import localflow; print(localflow.__version__)").Trim()
-Write-Host "=== LocalFlow Release Build v$Version ===" -ForegroundColor Cyan
+$TagSuffix = if ($Tag.Trim()) { "-" + $Tag.Trim().TrimStart("-") } else { "" }
+$ArtifactVersion = "$Version$TagSuffix"
+Write-Host "=== LocalFlow Release Build v$ArtifactVersion ===" -ForegroundColor Cyan
 
 if (-not $SkipTests) {
     Write-Host "[1/6] Running test suite..." -ForegroundColor Yellow
@@ -62,7 +65,7 @@ $ReleaseDir = Join-Path $RepoRoot "release"
 New-Item -ItemType Directory -Force -Path $ReleaseDir | Out-Null
 
 Write-Host "[5/6] Packaging portable ZIP..." -ForegroundColor Yellow
-$PortableZip = Join-Path $ReleaseDir "LocalFlow-$Version-portable.zip"
+$PortableZip = Join-Path $ReleaseDir "LocalFlow-$ArtifactVersion-portable.zip"
 if (Test-Path $PortableZip) { Remove-Item $PortableZip -Force }
 $PortableFlag = Join-Path $DistDir "portable.flag"
 Set-Content -Path $PortableFlag -Value "portable" -Encoding ASCII -NoNewline
@@ -98,14 +101,19 @@ $IsccCandidates = @(
 
 $Iscc = $IsccCandidates | Select-Object -First 1
 if ($Iscc) {
-    & $Iscc (Join-Path $RepoRoot "packaging\localflow.iss")
+    $IsccArgs = @()
+    if ($TagSuffix) {
+        $IsccArgs += "/DMyAppTag=$TagSuffix"
+    }
+    $IsccArgs += (Join-Path $RepoRoot "packaging\localflow.iss")
+    & $Iscc @IsccArgs
     if ($LASTEXITCODE -ne 0) { throw "Inno Setup build failed." }
-    $SetupExe = Join-Path $ReleaseDir "LocalFlow-Setup-$Version.exe"
+    $SetupExe = Join-Path $ReleaseDir "LocalFlow-Setup-$ArtifactVersion.exe"
     $setupSizeMB = [math]::Round(((Get-Item $SetupExe).Length / 1MB), 1)
     Write-Host "  Created: $SetupExe ($setupSizeMB MB)" -ForegroundColor Green
 } else {
     Write-Warning "Inno Setup 6 (ISCC.exe) not found. Install it with: winget install JRSoftware.InnoSetup"
-    Write-Warning "Then re-run .\packaging\build_release.ps1 -SkipTests to create LocalFlow-Setup-$Version.exe."
+    Write-Warning "Then re-run .\packaging\build_release.ps1 -SkipTests to create LocalFlow-Setup-$ArtifactVersion.exe."
 }
 
 Write-Host "`n=== Done ===" -ForegroundColor Cyan
