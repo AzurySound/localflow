@@ -7,7 +7,17 @@ from datetime import datetime, timedelta
 import re
 from typing import Literal
 
-TimerAction = Literal["set_duration", "set_until", "pause", "resume", "stop", "add", "set_note"]
+TimerAction = Literal[
+    "set_duration",
+    "set_until",
+    "pause",
+    "resume",
+    "stop",
+    "add",
+    "set_note",
+    "start_stopwatch",
+    "close",
+]
 
 
 @dataclass(frozen=True, slots=True)
@@ -21,6 +31,9 @@ class TimerCommand:
     second: int = 0
     target_time: str | None = None
     note: str | None = None
+    new_window: bool = False
+    target_note: str | None = None
+    color: str | None = None
     raw_text: str = ""
 
 
@@ -145,8 +158,24 @@ _TRAILING_FILLERS_RE = re.compile(
     re.IGNORECASE,
 )
 
-_TIMER_WORD_RE = re.compile(r"\b(?:таймер\w*|timer)\b", re.IGNORECASE)
+_TIMER_WORD_RE = re.compile(
+    r"\b(?:таймер\w*|timer|секундомер\w*|stopwatch|помодоро|pomodoro)\b",
+    re.IGNORECASE,
+)
+_PRESET_PHRASE_RE = re.compile(
+    r"^(?:короткий\s+перерыв|длинный\s+перерыв|short\s+break|long\s+break)$",
+    re.IGNORECASE,
+)
 _ZASEKI_RE = re.compile(r"^засеки(?:\s+на)?\s+(?P<body>.+)$", re.IGNORECASE)
+
+_NEW_WINDOW_PREFIX_RE = re.compile(
+    r"^(?:"
+    r"(?:(?:открой|создай|добавь|сделай|поставь|запусти)\s+)?(?:новый|новая|новое|еще\s+(?:один|1)|второй|2|дополнительный)\s+"
+    r"|"
+    r"(?:(?:open|create|add|start|set)\s+)?(?:a\s+)?(?:new|another|second)\s+"
+    r")(?=(?:таймер\w*|секундомер\w*|помодоро|timer|stopwatch|pomodoro)\b)",
+    re.IGNORECASE,
+)
 
 _HOUR_UNIT_RE = r"(?:час(?:а|ов|ик(?:а|ов)?)?|ч|hours?|hrs?|hr|h)"
 _MIN_UNIT_RE = r"(?:минут(?:у|ы|а|ок)?|мин|м|minutes?|mins?|min|m)"
@@ -160,40 +189,111 @@ _DURATION_PART_RE = re.compile(
 
 _PAUSE_PATTERNS = (
     re.compile(
-        r"^(?:(?:поставь|постави|переведи|нажми|сделай)\s+)?таймер\w*\s+(?:на\s+)?пауз\w*$",
+        r"^(?:(?:поставь|постави|переведи|нажми|сделай)\s+)?(?:таймер\w*|секундомер\w*)\s+(?:на\s+)?пауз\w*$",
         re.IGNORECASE,
     ),
     re.compile(
-        r"^(?:приостанови|запаузь|пауза(?:\s+на)?)\s+таймер\w*$",
+        r"^(?:приостанови|запаузь|пауза(?:\s+на)?)\s+(?:таймер\w*|секундомер\w*)$",
         re.IGNORECASE,
     ),
     re.compile(
-        r"^(?:(?:pause|hold)\s+(?:the\s+)?timer|timer\s+pause)$",
+        r"^(?:(?:pause|hold)\s+(?:the\s+)?(?:timer|stopwatch)|(?:timer|stopwatch)\s+pause)$",
+        re.IGNORECASE,
+    ),
+)
+
+_PAUSE_TARGET_PATTERNS = (
+    re.compile(
+        r"^(?:(?:поставь|постави|переведи|нажми|сделай)\s+)?таймер\w*\s+(?P<target>.+?)\s+(?:на\s+)?пауз\w*$",
+        re.IGNORECASE,
+    ),
+    re.compile(
+        r"^(?:приостанови|запаузь)\s+таймер\w*\s+(?P<target>.+)$",
+        re.IGNORECASE,
+    ),
+    re.compile(
+        r"^(?:pause|hold)\s+(?:the\s+)?timer\s+(?P<target>.+)$",
         re.IGNORECASE,
     ),
 )
 
 _RESUME_PATTERNS = (
     re.compile(
-        r"^(?:(?:продолжи|возобнови|верни|запусти\s+снова|сними\s+с\s+паузы)\s+таймер\w*|"
-        r"(?:сними\s+)?таймер\w*\s+с\s+паузы|"
-        r"таймер\w*\s+(?:продолжи|возобнови|дальше))$",
+        r"^(?:(?:продолжи|возобнови|верни|запусти\s+снова|сними\s+с\s+паузы)\s+(?:таймер\w*|секундомер\w*)|"
+        r"(?:сними\s+)?(?:таймер\w*|секундомер\w*)\s+с\s+паузы|"
+        r"(?:таймер\w*|секундомер\w*)\s+(?:продолжи|возобнови|дальше))$",
         re.IGNORECASE,
     ),
     re.compile(
-        r"^(?:(?:resume|continue|unpause)\s+(?:the\s+)?timer|timer\s+(?:resume|continue))$",
+        r"^(?:(?:resume|continue|unpause)\s+(?:the\s+)?(?:timer|stopwatch)|(?:timer|stopwatch)\s+(?:resume|continue))$",
+        re.IGNORECASE,
+    ),
+)
+
+_RESUME_TARGET_PATTERNS = (
+    re.compile(
+        r"^(?:продолжи|возобнови|верни)\s+таймер\w*\s+(?P<target>.+)$",
+        re.IGNORECASE,
+    ),
+    re.compile(
+        r"^(?:сними\s+)?таймер\w*\s+(?P<target>.+?)\s+с\s+паузы$",
+        re.IGNORECASE,
+    ),
+    re.compile(
+        r"^таймер\w*\s+(?P<target>.+?)\s+(?:продолжи|возобнови|дальше)$",
+        re.IGNORECASE,
+    ),
+    re.compile(
+        r"^(?:resume|continue|unpause)\s+(?:the\s+)?timer\s+(?P<target>.+)$",
         re.IGNORECASE,
     ),
 )
 
 _STOP_PATTERNS = (
     re.compile(
-        r"^(?:(?:останови|сбрось|обнули|выключи|отключи|отмени|удали|убери|закрой|стоп)\s+таймер\w*|"
-        r"таймер\w*\s+(?:стоп|останови|сбрось|выключи|отмени))$",
+        r"^(?:(?:останови|сбрось|обнули|выключи|отключи|отмени|убери|стоп)\s+(?:таймер\w*|секундомер\w*)|"
+        r"(?:таймер\w*|секундомер\w*)\s+(?:стоп|останови|сбрось|выключи|отмени))$",
         re.IGNORECASE,
     ),
     re.compile(
-        r"^(?:(?:stop|reset|cancel|clear|disable)\s+(?:the\s+)?timer|timer\s+(?:stop|reset|cancel))$",
+        r"^(?:(?:stop|reset|cancel|clear|disable)\s+(?:the\s+)?(?:timer|stopwatch)|(?:timer|stopwatch)\s+(?:stop|reset|cancel))$",
+        re.IGNORECASE,
+    ),
+)
+
+_STOP_TARGET_PATTERNS = (
+    re.compile(
+        r"^(?:останови|сбрось|обнули|выключи|отключи|отмени|стоп)\s+таймер\w*\s+(?P<target>.+)$",
+        re.IGNORECASE,
+    ),
+    re.compile(
+        r"^таймер\w*\s+(?P<target>.+?)\s+(?:стоп|останови|сбрось|выключи|отмени)$",
+        re.IGNORECASE,
+    ),
+    re.compile(
+        r"^(?:stop|reset|cancel|clear)\s+(?:the\s+)?timer\s+(?P<target>.+)$",
+        re.IGNORECASE,
+    ),
+)
+
+_CLOSE_PATTERNS = (
+    re.compile(
+        r"^(?:закрой|удали|закрыть)\s+(?:(?:этот|текущий|активный)\s+)?(?:таймер\w*|секундомер\w*)(?:\s+(?P<target>.+))?$",
+        re.IGNORECASE,
+    ),
+    re.compile(
+        r"^(?:close|remove)\s+(?:the\s+)?(?:(?:current|active)\s+)?(?:timer|stopwatch)(?:\s+(?P<target>.+))?$",
+        re.IGNORECASE,
+    ),
+)
+
+_STOPWATCH_START_PATTERNS = (
+    re.compile(
+        r"^(?:(?:включи|запусти|поставь|начни|старт)\s+)?секундомер\w*$",
+        re.IGNORECASE,
+    ),
+    re.compile(
+        r"^(?:(?:start|run)\s+)?(?:the\s+)?stopwatch$",
         re.IGNORECASE,
     ),
 )
@@ -202,16 +302,46 @@ _ADD_PATTERNS = (
     re.compile(
         r"^(?:добавь|прибавь|плюс|продли|увеличь)\s+"
         r"(?:(?:к\s+таймер\w*|таймер\w*)\s+(?:на\s+)?)?"
-        r"(?P<body>.+?)"
-        r"(?:\s+(?:к\s+таймер\w*|на\s+таймер\w*|таймер\w*))?$",
+        r"(?P<body>\d.+?|(?:час|минут|секунд|hour|min|sec)\w*)"
+        r"(?:\s+(?:к\s+таймер\w*|на\s+таймер\w*|таймер\w*)(?:\s+(?P<t3>.+?))?)?$",
         re.IGNORECASE,
     ),
     re.compile(
-        r"^таймер\w*\s+(?:плюс|добавь|продли(?:\s+на)?)\s+(?P<body>.+)$",
+        r"^(?:добавь|прибавь|плюс|продли|увеличь)\s+"
+        r"(?:к\s+)?таймер\w*\s+(?P<t1>(?!на\b)\D+?)\s+(?:на\s+)?(?P<body>\d.+)$",
         re.IGNORECASE,
     ),
     re.compile(
-        r"^(?:add|extend)\s+(?:(?:the\s+)?timer\s+(?:by\s+)?)?(?P<body>.+?)(?:\s+to\s+(?:the\s+)?timer)?$",
+        r"^таймер\w*(?:\s+(?P<t1>.+?))?\s+(?:плюс|добавь|продли(?:\s+на)?)\s+(?P<body>.+)$",
+        re.IGNORECASE,
+    ),
+    re.compile(
+        r"^(?:add|extend)\s+(?:(?:the\s+)?timer(?:\s+(?P<t1>.+?))?\s+(?:by\s+)?)?(?P<body>.+?)"
+        r"(?:\s+to\s+(?:the\s+)?timer(?:\s+(?P<t2>.+?))?)?$",
+        re.IGNORECASE,
+    ),
+)
+
+_SUBTRACT_PATTERNS = (
+    re.compile(
+        r"^(?:убавь|уменьши|отними|вычти|минус|сократи)\s+"
+        r"(?:(?:у|из|с)\s+таймер\w*\s+|таймер\w*\s+(?:на\s+)?)?"
+        r"(?P<body>\d.+?|(?:час|минут|секунд)\w*)"
+        r"(?:\s+(?:у|из|с|на)\s+таймер\w*(?:\s+(?P<t3>.+?))?)?$",
+        re.IGNORECASE,
+    ),
+    re.compile(
+        r"^(?:убавь|уменьши|отними|вычти|минус|сократи)\s+"
+        r"(?:(?:у|из|с)\s+)?таймер\w*\s+(?P<t1>(?!на\b)\D+?)\s+(?:на\s+)?(?P<body>\d.+)$",
+        re.IGNORECASE,
+    ),
+    re.compile(
+        r"^таймер\w*(?:\s+(?P<t1>(?!минус\b|убавь\b|уменьши\b|сократи\b)\D+?))?\s+(?:минус|убавь|уменьши(?:\s+на)?|сократи(?:\s+на)?)\s+(?P<body>.+)$",
+        re.IGNORECASE,
+    ),
+    re.compile(
+        r"^(?:subtract|remove|reduce|minus)\s+(?:(?:the\s+)?timer(?:\s+(?P<t1>(?!by\b)\D+?))?\s+(?:by\s+)?)?(?P<body>\d.+?)"
+        r"(?:\s+from\s+(?:the\s+)?timer(?:\s+(?P<t2>.+?))?)?$",
         re.IGNORECASE,
     ),
 )
@@ -505,6 +635,7 @@ def _parse_set_body(
     raw_text: str,
     *,
     note: str | None = None,
+    new_window: bool = False,
 ) -> TimerCommand | None:
     if not body:
         return None
@@ -523,6 +654,7 @@ def _parse_set_body(
                 second=0,
                 target_time=f"{hh:02d}:{mm:02d}",
                 note=note,
+                new_window=new_window,
                 raw_text=raw_text,
             )
         return None
@@ -543,6 +675,7 @@ def _parse_set_body(
                     second=0,
                     target_time=f"{hh:02d}:{mm:02d}",
                     note=note,
+                    new_window=new_window,
                     raw_text=raw_text,
                 )
 
@@ -562,14 +695,78 @@ def _parse_set_body(
                     second=0,
                     target_time=f"{hh:02d}:{mm:02d}",
                     note=note,
+                    new_window=new_window,
                     raw_text=raw_text,
                 )
 
     # 3d. Duration ("на 2 минуты", "на 2 часа", "на 1 час 15 минут", "for 5 minutes")
     secs = _parse_duration_seconds(body)
     if secs is not None:
-        return TimerCommand(action="set_duration", seconds=secs, note=note, raw_text=raw_text)
+        return TimerCommand(
+            action="set_duration",
+            seconds=secs,
+            note=note,
+            new_window=new_window,
+            raw_text=raw_text,
+        )
 
+    return None
+
+
+def _extract_target_note(m: re.Match[str]) -> str | None:
+    gd = m.groupdict()
+    for key in ("target", "t1", "t2", "t3"):
+        val = gd.get(key)
+        if val and val.strip():
+            cleaned = _clean_note(val)
+            if cleaned:
+                return cleaned
+    return None
+
+
+def _parse_preset_command(norm: str, *, new_window: bool, raw_text: str) -> TimerCommand | None:
+    if re.fullmatch(
+        r"(?:(?:поставь|включи|запусти|начни|сделай)\s+)?(?:таймер\w*\s+)?помодоро|"
+        r"(?:(?:start|set)\s+)?pomodoro(?:\s+timer)?",
+        norm,
+        re.IGNORECASE,
+    ):
+        return TimerCommand(
+            action="set_duration",
+            seconds=1500,
+            note="Focus",
+            color="red",
+            new_window=new_window,
+            raw_text=raw_text,
+        )
+    if re.fullmatch(
+        r"(?:(?:поставь|включи|запусти|начни|сделай)\s+)?(?:таймер\w*\s+)?короткий\s+перерыв|"
+        r"(?:(?:start|set)\s+)?short\s+break(?:\s+timer)?",
+        norm,
+        re.IGNORECASE,
+    ):
+        return TimerCommand(
+            action="set_duration",
+            seconds=300,
+            note="Break",
+            color="green",
+            new_window=new_window,
+            raw_text=raw_text,
+        )
+    if re.fullmatch(
+        r"(?:(?:поставь|включи|запусти|начни|сделай)\s+)?(?:таймер\w*\s+)?длинный\s+перерыв|"
+        r"(?:(?:start|set)\s+)?long\s+break(?:\s+timer)?",
+        norm,
+        re.IGNORECASE,
+    ):
+        return TimerCommand(
+            action="set_duration",
+            seconds=900,
+            note="Long break",
+            color="green",
+            new_window=new_window,
+            raw_text=raw_text,
+        )
     return None
 
 
@@ -581,24 +778,29 @@ def parse_timer_command(raw_text: str, *, now: datetime | None = None) -> TimerC
     if not norm:
         return None
 
-    # Quick gate: phrase must mention timer (or 'засеки ...')
+    # Quick gate: phrase must mention timer/stopwatch/pomodoro (or 'засеки ...', or exact break preset)
     has_timer_word = bool(_TIMER_WORD_RE.search(norm))
-    if not has_timer_word and not norm.startswith("засеки "):
+    if not has_timer_word and not norm.startswith("засеки ") and not _PRESET_PHRASE_RE.fullmatch(norm):
         return None
 
-    # 1. Control & note commands
-    for pat in _PAUSE_PATTERNS:
-        if pat.fullmatch(norm):
-            return TimerCommand(action="pause", raw_text=raw_text)
+    # Optional "новый таймер ..." / "ещё один таймер ..." prefix
+    new_window = False
+    m_new = _NEW_WINDOW_PREFIX_RE.match(norm)
+    if m_new:
+        new_window = True
+        norm = norm[m_new.end() :].strip()
 
-    for pat in _RESUME_PATTERNS:
-        if pat.fullmatch(norm):
-            return TimerCommand(action="resume", raw_text=raw_text)
+    # 0. Pomodoro / Break presets
+    preset_cmd = _parse_preset_command(norm, new_window=new_window, raw_text=raw_text)
+    if preset_cmd is not None:
+        return preset_cmd
 
-    for pat in _STOP_PATTERNS:
+    # 0b. Start stopwatch
+    for pat in _STOPWATCH_START_PATTERNS:
         if pat.fullmatch(norm):
-            return TimerCommand(action="stop", raw_text=raw_text)
+            return TimerCommand(action="start_stopwatch", new_window=new_window, raw_text=raw_text)
 
+    # 1. Note commands (check before targeted stop/pause so "clear timer label" isn't treated as stop)
     if has_timer_word:
         for pat in _CLEAR_NOTE_PATTERNS:
             if pat.fullmatch(norm):
@@ -611,14 +813,68 @@ def parse_timer_command(raw_text: str, *, now: datetime | None = None) -> TimerC
                 if cleaned_note:
                     return TimerCommand(action="set_note", note=cleaned_note, raw_text=raw_text)
 
-    # 2. Add time commands (must contain timer word)
+    # 1b. Close, Pause, Resume, Stop (active or by target note)
+    for pat in _CLOSE_PATTERNS:
+        m = pat.fullmatch(norm)
+        if m:
+            target = _extract_target_note(m)
+            return TimerCommand(action="close", target_note=target, raw_text=raw_text)
+
+    for pat in _PAUSE_PATTERNS:
+        if pat.fullmatch(norm):
+            return TimerCommand(action="pause", raw_text=raw_text)
+    for pat in _PAUSE_TARGET_PATTERNS:
+        m = pat.fullmatch(norm)
+        if m:
+            target = _extract_target_note(m)
+            if target:
+                return TimerCommand(action="pause", target_note=target, raw_text=raw_text)
+
+    for pat in _RESUME_PATTERNS:
+        if pat.fullmatch(norm):
+            return TimerCommand(action="resume", raw_text=raw_text)
+    for pat in _RESUME_TARGET_PATTERNS:
+        m = pat.fullmatch(norm)
+        if m:
+            target = _extract_target_note(m)
+            if target:
+                return TimerCommand(action="resume", target_note=target, raw_text=raw_text)
+
+    for pat in _STOP_PATTERNS:
+        if pat.fullmatch(norm):
+            return TimerCommand(action="stop", raw_text=raw_text)
+    for pat in _STOP_TARGET_PATTERNS:
+        m = pat.fullmatch(norm)
+        if m:
+            target = _extract_target_note(m)
+            if target:
+                return TimerCommand(action="stop", target_note=target, raw_text=raw_text)
+
+    # 2. Add & Subtract time commands (must contain timer word)
     if has_timer_word:
         for pat in _ADD_PATTERNS:
             m = pat.fullmatch(norm)
             if m:
                 secs = _parse_duration_seconds(m.group("body"))
                 if secs is not None:
-                    return TimerCommand(action="add", seconds=secs, raw_text=raw_text)
+                    return TimerCommand(
+                        action="add",
+                        seconds=secs,
+                        target_note=_extract_target_note(m),
+                        raw_text=raw_text,
+                    )
+
+        for pat in _SUBTRACT_PATTERNS:
+            m = pat.fullmatch(norm)
+            if m:
+                secs = _parse_duration_seconds(m.group("body"))
+                if secs is not None:
+                    return TimerCommand(
+                        action="add",
+                        seconds=-secs,
+                        target_note=_extract_target_note(m),
+                        raw_text=raw_text,
+                    )
 
     # 3. Set timer commands
     prep: str | None = None
@@ -644,7 +900,7 @@ def parse_timer_command(raw_text: str, *, now: datetime | None = None) -> TimerC
 
     ref_now = now or datetime.now()
 
-    cmd = _parse_set_body(prep, body, ref_now, raw_text)
+    cmd = _parse_set_body(prep, body, ref_now, raw_text, new_window=new_window)
     if cmd is not None:
         return cmd
 
@@ -654,7 +910,7 @@ def parse_timer_command(raw_text: str, *, now: datetime | None = None) -> TimerC
         time_part = body[: m_note.start()].strip()
         note_text = _clean_note(m_note.group("note"))
         if time_part and note_text:
-            cmd = _parse_set_body(prep, time_part, ref_now, raw_text, note=note_text)
+            cmd = _parse_set_body(prep, time_part, ref_now, raw_text, note=note_text, new_window=new_window)
             if cmd is not None:
                 return cmd
 
@@ -667,7 +923,7 @@ def parse_timer_command(raw_text: str, *, now: datetime | None = None) -> TimerC
         time_part = " ".join(tokens[:-k])
         note_text = _clean_note(" ".join(note_tokens))
         if note_text:
-            cmd = _parse_set_body(prep, time_part, ref_now, raw_text, note=note_text)
+            cmd = _parse_set_body(prep, time_part, ref_now, raw_text, note=note_text, new_window=new_window)
             if cmd is not None:
                 return cmd
 
@@ -700,24 +956,44 @@ def format_timer_command_notice(cmd: TimerCommand, lang: str = "en") -> str:
     """Format a short pill confirmation string for a recognized TimerCommand."""
     is_ru = (lang or "").lower().startswith("ru")
     code = "ru" if is_ru else "en"
+    prefix = f"{cmd.target_note}: " if cmd.target_note else ""
     if cmd.action == "set_duration" and cmd.seconds is not None:
         dur = _format_duration_compact(cmd.seconds, code)
-        base = f"⏱ Таймер: {dur}" if is_ru else f"⏱ Timer: {dur}"
+        if cmd.new_window:
+            base = f"⏱ +Таймер: {dur}" if is_ru else f"⏱ +Timer: {dur}"
+        else:
+            base = f"⏱ Таймер: {dur}" if is_ru else f"⏱ Timer: {dur}"
         return f"{base} · {cmd.note}" if cmd.note else base
     if cmd.action == "set_until" and cmd.target_time:
-        base = f"⏱ Таймер до {cmd.target_time}" if is_ru else f"⏱ Timer until {cmd.target_time}"
+        if cmd.new_window:
+            base = f"⏱ +Таймер до {cmd.target_time}" if is_ru else f"⏱ +Timer until {cmd.target_time}"
+        else:
+            base = f"⏱ Таймер до {cmd.target_time}" if is_ru else f"⏱ Timer until {cmd.target_time}"
         return f"{base} · {cmd.note}" if cmd.note else base
+    if cmd.action == "start_stopwatch":
+        return "⏱ Секундомер" if is_ru else "⏱ Stopwatch"
+    if cmd.action == "close":
+        if cmd.target_note:
+            return f"⏱ Закрыт: {cmd.target_note}" if is_ru else f"⏱ Closed: {cmd.target_note}"
+        return "⏱ Таймер закрыт" if is_ru else "⏱ Timer closed"
     if cmd.action == "set_note":
         if cmd.note:
             return f"⏱ Подпись: {cmd.note}" if is_ru else f"⏱ Label: {cmd.note}"
         return "⏱ Подпись убрана" if is_ru else "⏱ Label cleared"
     if cmd.action == "pause":
+        if cmd.target_note:
+            return f"⏱ {cmd.target_note} на паузе" if is_ru else f"⏱ {cmd.target_note} paused"
         return "⏱ Таймер на паузе" if is_ru else "⏱ Timer paused"
     if cmd.action == "resume":
+        if cmd.target_note:
+            return f"⏱ {cmd.target_note} продолжен" if is_ru else f"⏱ {cmd.target_note} resumed"
         return "⏱ Таймер продолжен" if is_ru else "⏱ Timer resumed"
     if cmd.action == "stop":
+        if cmd.target_note:
+            return f"⏱ {cmd.target_note} сброшен" if is_ru else f"⏱ {cmd.target_note} stopped"
         return "⏱ Таймер сброшен" if is_ru else "⏱ Timer stopped"
     if cmd.action == "add" and cmd.seconds is not None:
-        dur = _format_duration_compact(cmd.seconds, code)
-        return f"⏱ +{dur}"
+        sign = "-" if cmd.seconds < 0 else "+"
+        dur = _format_duration_compact(abs(cmd.seconds), code)
+        return f"⏱ {prefix}{sign}{dur}"
     return "⏱ Таймер обновлён" if is_ru else "⏱ Timer updated"

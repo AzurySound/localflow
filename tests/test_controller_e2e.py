@@ -900,5 +900,26 @@ def test_timer_command_respects_disabled_setting_and_pastes_normally(make_harnes
     assert ctrl._injector.inject_calls[0]["text"] == "Поставь таймер на 2 минуты"
 
 
+def test_timer_command_not_found_shows_localized_error(make_harness, qtbot, monkeypatch) -> None:
+    from localflow.commands import AtcCommandResult
+
+    ctrl, _h = make_harness(AppConfig(language="ru", timer_commands_enabled=True, ollama_warmup_on_start=False))
+    monkeypatch.setattr(
+        ctrl._atc_client,
+        "execute",
+        lambda _cmd: AtcCommandResult(ok=False, error="timer_not_found"),
+    )
+    ctrl._asr.transcribe_fn = lambda _audio, _prompt: "Таймер духовка на паузу."
+    ctrl._recorder.next_chunked_duration = 1.2
+    ctrl._recorder.next_tail_audio = np.ones(8000, dtype=np.float32) * 0.05
+
+    ctrl._hotkey.toggle_requested.emit()
+    ctrl._hotkey.toggle_requested.emit()
+
+    qtbot.waitUntil(lambda: ctrl._state == AppState.IDLE and ctrl._pill._mode == PillMode.NOTICE, timeout=3000)
+    assert ctrl._pill._notice_text == "⏱ Таймер не найден"
+    assert ctrl._pill._notice_is_error is True
+
+
 
 

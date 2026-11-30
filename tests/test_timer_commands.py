@@ -119,10 +119,127 @@ class TestTimerParser:
             "поставь на паузу музыку",
             "таймер работает отлично",
             "давай сделаем паузу на 5 минут",
+            "убавь 5 минут в документе",
+            "давай сделаем короткий перерыв после встречи",
+            "закрой окно браузера",
         ],
     )
     def test_non_commands_are_not_intercepted(self, phrase: str) -> None:
         assert parse_timer_command(phrase, now=self.REF_NOW) is None
+
+    @pytest.mark.parametrize(
+        "phrase, expected_seconds, expected_target",
+        [
+            ("убавь 5 минут на таймере", -300, None),
+            ("минус 2 минуты на таймере", -120, None),
+            ("таймер минус 30 секунд", -30, None),
+            ("уменьши таймер на 10 минут", -600, None),
+            ("убавь 2 минуты у таймера духовка", -120, "Духовка"),
+            ("добавь 5 минут к таймеру духовка", 300, "Духовка"),
+            ("subtract 3 minutes from timer", -180, None),
+        ],
+    )
+    def test_subtract_and_targeted_add_commands(
+        self, phrase: str, expected_seconds: int, expected_target: str | None
+    ) -> None:
+        cmd = parse_timer_command(phrase, now=self.REF_NOW)
+        assert cmd is not None
+        assert cmd.action == "add"
+        assert cmd.seconds == expected_seconds
+        assert cmd.target_note == expected_target
+
+    @pytest.mark.parametrize(
+        "phrase, expected_action, expected_new_window",
+        [
+            ("включи секундомер", "start_stopwatch", False),
+            ("запусти секундомер", "start_stopwatch", False),
+            ("новый секундомер", "start_stopwatch", True),
+            ("start stopwatch", "start_stopwatch", False),
+            ("секундомер на паузу", "pause", False),
+            ("продолжи секундомер", "resume", False),
+            ("сбрось секундомер", "stop", False),
+        ],
+    )
+    def test_stopwatch_commands(
+        self, phrase: str, expected_action: str, expected_new_window: bool
+    ) -> None:
+        cmd = parse_timer_command(phrase, now=self.REF_NOW)
+        assert cmd is not None
+        assert cmd.action == expected_action
+        assert cmd.new_window is expected_new_window
+
+    @pytest.mark.parametrize(
+        "phrase, expected_action, expected_seconds, expected_note, expected_new_window",
+        [
+            ("новый таймер на 15 минут — духовка", "set_duration", 900, "Духовка", True),
+            ("ещё один таймер на 5 минут", "set_duration", 300, None, True),
+            ("второй таймер на 12:00 обед", "set_until", 7200, "Обед", True),
+            ("new timer for 10 minutes", "set_duration", 600, None, True),
+        ],
+    )
+    def test_new_window_timer_commands(
+        self,
+        phrase: str,
+        expected_action: str,
+        expected_seconds: int,
+        expected_note: str | None,
+        expected_new_window: bool,
+    ) -> None:
+        cmd = parse_timer_command(phrase, now=self.REF_NOW)
+        assert cmd is not None
+        assert cmd.action == expected_action
+        assert cmd.seconds == expected_seconds
+        assert cmd.note == expected_note
+        assert cmd.new_window is expected_new_window
+
+    @pytest.mark.parametrize(
+        "phrase, expected_action, expected_target",
+        [
+            ("таймер духовка на паузу", "pause", "Духовка"),
+            ("поставь таймер духовка на паузу", "pause", "Духовка"),
+            ("продолжи таймер духовка", "resume", "Духовка"),
+            ("сбрось таймер созвон", "stop", "Созвон"),
+            ("закрой таймер созвон", "close", "Созвон"),
+            ("закрой таймер", "close", None),
+            ("close timer standup", "close", "Standup"),
+        ],
+    )
+    def test_targeted_control_and_close_commands(
+        self, phrase: str, expected_action: str, expected_target: str | None
+    ) -> None:
+        cmd = parse_timer_command(phrase, now=self.REF_NOW)
+        assert cmd is not None
+        assert cmd.action == expected_action
+        assert cmd.target_note == expected_target
+
+    @pytest.mark.parametrize(
+        "phrase, expected_seconds, expected_note, expected_color, expected_new_window",
+        [
+            ("таймер помодоро", 1500, "Focus", "red", False),
+            ("поставь помодоро", 1500, "Focus", "red", False),
+            ("новый таймер помодоро", 1500, "Focus", "red", True),
+            ("короткий перерыв", 300, "Break", "green", False),
+            ("длинный перерыв", 900, "Long break", "green", False),
+            ("pomodoro timer", 1500, "Focus", "red", False),
+            ("short break", 300, "Break", "green", False),
+            ("long break", 900, "Long break", "green", False),
+        ],
+    )
+    def test_pomodoro_and_break_presets(
+        self,
+        phrase: str,
+        expected_seconds: int,
+        expected_note: str,
+        expected_color: str,
+        expected_new_window: bool,
+    ) -> None:
+        cmd = parse_timer_command(phrase, now=self.REF_NOW)
+        assert cmd is not None
+        assert cmd.action == "set_duration"
+        assert cmd.seconds == expected_seconds
+        assert cmd.note == expected_note
+        assert cmd.color == expected_color
+        assert cmd.new_window is expected_new_window
 
     def test_notice_formatting(self) -> None:
         assert format_timer_command_notice(TimerCommand(action="set_duration", seconds=120), "ru") == "⏱ Таймер: 2 мин"
@@ -174,6 +291,27 @@ class TestAtcClient:
             "minute": 0,
             "second": 0,
             "target_time": "12:00",
+        }
+
+        preset_cmd = TimerCommand(
+            action="set_duration",
+            seconds=1500,
+            note="Focus",
+            new_window=True,
+            color="red",
+        )
+        assert build_command_payload(preset_cmd) == {
+            "action": "set_duration",
+            "seconds": 1500,
+            "note": "Focus",
+            "new_window": True,
+            "color": "red",
+        }
+
+        target_cmd = TimerCommand(action="pause", target_note="Духовка")
+        assert build_command_payload(target_cmd) == {
+            "action": "pause",
+            "target_note": "Духовка",
         }
 
     def test_resolve_launch_command_candidates_and_explicit(self, tmp_path: Path) -> None:

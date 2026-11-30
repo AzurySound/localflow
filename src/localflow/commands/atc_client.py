@@ -78,6 +78,12 @@ def build_command_payload(cmd: TimerCommand) -> dict[str, Any]:
         payload["target_time"] = cmd.target_time
     if cmd.note is not None:
         payload["note"] = cmd.note
+    if cmd.new_window:
+        payload["new_window"] = True
+    if cmd.target_note is not None:
+        payload["target_note"] = cmd.target_note
+    if cmd.color is not None:
+        payload["color"] = cmd.color
     return payload
 
 

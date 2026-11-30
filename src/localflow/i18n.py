@@ -430,6 +430,7 @@ TRANSLATIONS: dict[LanguageCode, dict[str, str]] = {
         "notice.mode_switched": "Mode: {profile}",
         "notice.timer_no_active": "⏱ No active timer",
         "notice.timer_not_paused": "⏱ Timer is not paused",
+        "notice.timer_not_found": "⏱ Timer not found",
         "notice.timer_launch_missing": "⏱ ATC timer not found",
         "notice.timer_error": "⏱ ATC timer unavailable",
         # Downloader stages
@@ -843,6 +844,7 @@ TRANSLATIONS: dict[LanguageCode, dict[str, str]] = {
         "notice.mode_switched": "Режим: {profile}",
         "notice.timer_no_active": "⏱ Нет активного таймера",
         "notice.timer_not_paused": "⏱ Таймер не на паузе",
+        "notice.timer_not_found": "⏱ Таймер не найден",
         "notice.timer_launch_missing": "⏱ Таймер ATC не найден",
         "notice.timer_error": "⏱ Таймер ATC недоступен",
         # Downloader stages

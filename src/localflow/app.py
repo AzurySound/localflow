@@ -1346,6 +1346,8 @@ class LocalFlowController(QObject):
                             notice = tr("notice.timer_no_active", lang)
                         elif res.error == "timer_not_paused":
                             notice = tr("notice.timer_not_paused", lang)
+                        elif res.error == "timer_not_found":
+                            notice = tr("notice.timer_not_found", lang)
                         elif res.error == "launch_not_configured":
                             notice = tr("notice.timer_launch_missing", lang)
                         else:
