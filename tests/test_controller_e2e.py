@@ -165,7 +165,12 @@ class _FakeWhisperEngine:
 
     def unload(self) -> None:
         self.unloaded = True
-        self.status = ASRStatus(ready=False)
+        self.status = ASRStatus(
+            ready=False,
+            model_name=self.model_name,
+            device="unloaded",
+            compute_type="unloaded",
+        )
 
     def set_initial_prompt(self, initial_prompt: str) -> None:
         self.initial_prompt = initial_prompt
@@ -749,6 +754,17 @@ def test_cuda_two_pass_asr_uses_full_audio_instead_of_stitched_chunks(
     assert session._cancelled is True
     assert ctrl._injector.inject_calls[-1]["text"] == "цельный контекстный проход"
 
+    # Even multi-minute dictations (e.g. 180s <= 600s) still use full-context GPU pass
+    ctrl._recorder.stop_chunked_with_full_audio = lambda: (  # type: ignore[attr-defined]
+        np.ones(4000, dtype=np.float32) * 0.05,
+        full_buf,
+        180.0,
+    )
+    ctrl._hotkey.toggle_requested.emit()
+    ctrl._hotkey.toggle_requested.emit()
+    qtbot.waitUntil(lambda: ctrl._state == AppState.IDLE and len(ctrl._injector.inject_calls) == 2, timeout=3000)
+    assert ctrl._injector.inject_calls[-1]["text"] == "цельный контекстный проход"
+
 
 def test_warming_pill_queues_autostart_and_cancels_on_esc(make_harness, qtbot) -> None:
     ctrl, _ = make_harness(AppConfig(llm_enabled=False, ollama_warmup_on_start=False))
@@ -919,6 +935,65 @@ def test_timer_command_not_found_shows_localized_error(make_harness, qtbot, monk
     qtbot.waitUntil(lambda: ctrl._state == AppState.IDLE and ctrl._pill._mode == PillMode.NOTICE, timeout=3000)
     assert ctrl._pill._notice_text == "⏱ Таймер не найден"
     assert ctrl._pill._notice_is_error is True
+
+
+def test_meeting_auto_summary_optional_and_asr_swap_on_config(
+    make_harness, qtbot, monkeypatch, tmp_path: Path
+) -> None:
+    monkeypatch.setenv("LOCALFLOW_DATA_DIR", str(tmp_path))
+    assert AppConfig().notetaker_auto_summary is False
+
+    # 1) When notetaker_auto_summary=False, stopping a full meeting does NOT auto-trigger LLM summary
+    ctrl_off, _ = make_harness(
+        AppConfig(llm_enabled=True, notetaker_auto_summary=False, ollama_warmup_on_start=False)
+    )
+    m_off = ctrl_off._meeting_storage.create_meeting(title="Manual Call", audio_mode="dual", status="recording")
+    ctrl_off._meeting_storage.add_utterance(
+        m_off.id,
+        speaker_key="you",
+        channel="mic",
+        start_sec=0.5,
+        end_sec=30.0,
+        text=" ".join(f"word{i}" for i in range(30)),
+    )
+    ctrl_off._meeting_storage.update_meeting(m_off.id, duration_sec=45.0)
+
+    summary_calls_off: list[int] = []
+    monkeypatch.setattr(ctrl_off, "_run_meeting_summary_async", lambda mid, force=False: summary_calls_off.append(mid))
+    ctrl_off._on_meeting_stopped_ui(m_off.id)
+    assert summary_calls_off == []
+    updated_off = ctrl_off._meeting_storage.get_meeting(m_off.id)
+    assert updated_off is not None and updated_off.status == "ready"
+
+    # 2) When notetaker_auto_summary=True and llm_enabled=True, stopping DOES trigger summary
+    ctrl_on, _ = make_harness(
+        AppConfig(llm_enabled=True, notetaker_auto_summary=True, ollama_warmup_on_start=False)
+    )
+    m_on = ctrl_on._meeting_storage.create_meeting(title="Auto Call", audio_mode="dual", status="recording")
+    ctrl_on._meeting_storage.add_utterance(
+        m_on.id,
+        speaker_key="you",
+        channel="mic",
+        start_sec=0.5,
+        end_sec=30.0,
+        text=" ".join(f"word{i}" for i in range(30)),
+    )
+    ctrl_on._meeting_storage.update_meeting(m_on.id, duration_sec=45.0)
+
+    summary_calls_on: list[int] = []
+    monkeypatch.setattr(ctrl_on, "_run_meeting_summary_async", lambda mid, force=False: summary_calls_on.append(mid))
+    ctrl_on._on_meeting_stopped_ui(m_on.id)
+    assert summary_calls_on == [m_on.id]
+
+    # 3) Config change reloading Whisper updates active MeetingSession.whisper_engine reference
+    old_asr = ctrl_off._asr
+    new_cfg = ctrl_off._config.model_copy(update={"whisper_model": "small"})
+    ctrl_off._apply_config(new_cfg)
+    assert old_asr.unloaded is True
+    assert ctrl_off._asr is not old_asr
+    assert ctrl_off._meeting_session.whisper_engine is ctrl_off._asr
+    qtbot.waitUntil(lambda: ctrl_off._asr.status.ready, timeout=3000)
+
 
 
 

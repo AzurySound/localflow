@@ -48,3 +48,16 @@ def test_whisper_engine_filter_segment_text_drops_low_conf_non_speech() -> None:
 
     valid = _FakeSeg(text="Привет, давай проверим систему.", no_speech_prob=0.1, avg_logprob=-0.2)
     assert WhisperEngine._filter_segment_text(valid) == "Привет, давай проверим систему."
+
+
+def test_clean_whisper_hallucinations_drops_repetition_loops_only() -> None:
+    loop = (
+        "What's up? What's up? I've got a sign. I've got a sign. "
+        "I'm ready to go with one. I'm ready to go with one. "
+        "I'm ready to go with one. I'm ready to go with one. "
+        "I'm ready to go with one. I'm ready to go with one."
+    )
+    assert clean_whisper_hallucinations(loop) == ""
+
+    legit_short_emphasis = "Красный, красный, красный."
+    assert clean_whisper_hallucinations(legit_short_emphasis) == legit_short_emphasis

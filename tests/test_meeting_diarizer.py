@@ -675,4 +675,158 @@ def test_refine_speaker_clusters_fast_on_large_meeting() -> None:
     assert elapsed < 1.0
 
 
+def test_meeting_recorder_watchdog_ignores_silence_and_applies_retry_backoff() -> None:
+    import sys
+    import time
+    import types
+    from unittest.mock import patch
+
+    from localflow.audio.loopback_recorder import MeetingAudioRecorder
+
+    class _FakeSdStream:
+        def __init__(self, **kwargs) -> None:
+            self.active = True
+
+        def start(self) -> None:
+            self.active = True
+
+        def stop(self) -> None:
+            self.active = False
+
+        def close(self) -> None:
+            self.active = False
+
+    lb_streams = []
+    pa_instances = []
+    fail_open = {"value": False}
+
+    class _FakeLbStream:
+        def __init__(self) -> None:
+            self.active = True
+
+        def start_stream(self) -> None:
+            self.active = True
+
+        def is_active(self) -> bool:
+            return self.active
+
+        def stop_stream(self) -> None:
+            self.active = False
+
+        def close(self) -> None:
+            self.active = False
+
+    class _FakePyAudio:
+        def __init__(self) -> None:
+            self.terminated = False
+            pa_instances.append(self)
+
+        def get_default_wasapi_loopback(self) -> dict:
+            return {
+                "index": 11,
+                "name": "Fake Loopback",
+                "defaultSampleRate": 16000.0,
+                "maxInputChannels": 1,
+                "isLoopbackDevice": True,
+            }
+
+        def open(self, **kwargs) -> _FakeLbStream:
+            if fail_open["value"]:
+                raise RuntimeError("device busy")
+            s = _FakeLbStream()
+            lb_streams.append(s)
+            return s
+
+        def terminate(self) -> None:
+            self.terminated = True
+
+    fake_pa_mod = types.SimpleNamespace(PyAudio=_FakePyAudio, paFloat32=1, paContinue=0, paComplete=1)
+    rec = MeetingAudioRecorder(sample_rate=16000)
+    rec._watchdog_interval_sec = 0.03
+    rec._loopback_stall_timeout_sec = 0.06
+    rec._mic_stall_timeout_sec = 5.0
+
+    with (
+        patch("localflow.audio.loopback_recorder.sd.InputStream", _FakeSdStream),
+        patch.dict(sys.modules, {"pyaudiowpatch": fake_pa_mod}),
+        patch("localflow.audio.loopback_recorder.get_default_render_endpoint_id", return_value="ep-1"),
+    ):
+        rec.start(audio_mode="dual", pause_ms=300)
+        assert len(lb_streams) == 1
+
+        # Silence stops WASAPI callbacks without deactivating stream -> watchdog must NOT reconnect
+        rec._last_loopback_callback_at = time.monotonic() - 10.0
+        time.sleep(0.15)
+        assert len(lb_streams) == 1
+        assert pa_instances[0].terminated is False
+
+        # Loopback callback works using cached paContinue without re-importing pyaudiowpatch
+        res = rec._on_loopback_audio(np.zeros(512, dtype=np.float32).tobytes(), 512, None, None)
+        assert res == (None, fake_pa_mod.paContinue)
+
+        # Dead stream with failing reconnect applies exponential backoff instead of thrashing
+        fail_open["value"] = True
+        lb_streams[0].active = False
+        deadline = time.monotonic() + 1.0
+        while time.monotonic() < deadline and rec._loopback_retry_failures == 0:
+            time.sleep(0.015)
+        assert rec._loopback_retry_failures == 1
+        assert rec._loopback_next_retry_at > time.monotonic()
+        # Next watchdog ticks wait for backoff rather than retrying every interval
+        tries_after_first = len(pa_instances)
+        time.sleep(0.12)
+        assert len(pa_instances) == tries_after_first
+
+        rec.stop()
+
+
+def test_meeting_session_preview_skips_backlog_and_uses_beam_size_1(tmp_path: Path) -> None:
+    from localflow.audio.loopback_recorder import AudioSegment
+    from localflow.notetaker.session import MeetingSession
+    from localflow.notetaker.storage import MeetingStorage
+
+    storage = MeetingStorage(db_path=tmp_path / "sess_preview.db")
+    calls: list[dict[str, object]] = []
+
+    class _FakeASR:
+        def transcribe(self, audio, *, initial_prompt=None, language=None, beam_size=None) -> str:
+            calls.append({"beam_size": beam_size, "len": len(audio)})
+            return "live preview words"
+
+        def transcribe_segments(self, audio, *, initial_prompt=None, language=None):
+            return []
+
+    previews: list[tuple[int, str, str, str]] = []
+    sess = MeetingSession(
+        storage=storage,
+        whisper_engine=_FakeASR(),  # type: ignore[arg-type]
+        on_interim_text=lambda mid, ch, spk, txt: previews.append((mid, ch, spk, txt)),
+    )
+    m = storage.create_meeting(title="Preview test", audio_mode="dual")
+    sess._meeting = m
+
+    # When finalized segment backlog exists, preview is skipped immediately
+    dummy_seg = AudioSegment(
+        channel="system",
+        audio=np.zeros(1600, dtype=np.float32),
+        start_sec=0.0,
+        end_sec=0.1,
+        rms=0.01,
+    )
+    with sess._cond:
+        sess._segments_queue.append(dummy_seg)
+    sess._process_preview("system", np.ones(8000, dtype=np.float32) * 0.05)
+    assert calls == []
+    assert previews == []
+
+    # When backlog clears, preview uses beam_size=1
+    with sess._cond:
+        sess._segments_queue.clear()
+    sess._process_preview("system", np.ones(8000, dtype=np.float32) * 0.05)
+    assert len(calls) == 1
+    assert calls[0]["beam_size"] == 1
+    assert previews and previews[0][3] == "live preview words"
+
+
+
 

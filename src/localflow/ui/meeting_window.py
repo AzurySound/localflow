@@ -408,6 +408,9 @@ class MeetingNoteWorkspace(QWidget):
         self._rendered_live_count: int = 0
         self._last_live_speaker_key: str | None = None
         self._interim_texts: dict[str, tuple[str, str]] = {}  # channel -> (speaker_key, text)
+        self._dirty_while_hidden: bool = False
+        self._live_speakers: dict[str, MeetingSpeaker] = {}
+        self._rendered_speaker_sig: tuple[tuple[str, str], ...] = ()
 
         self._thoughts_timer = QTimer(self)
         self._thoughts_timer.setSingleShot(True)
@@ -417,6 +420,11 @@ class MeetingNoteWorkspace(QWidget):
         self._meter_timer = QTimer(self)
         self._meter_timer.setInterval(200)
         self._meter_timer.timeout.connect(self._poll_live_meters)
+
+        self._resize_sync_timer = QTimer(self)
+        self._resize_sync_timer.setSingleShot(True)
+        self._resize_sync_timer.setInterval(40)
+        self._resize_sync_timer.timeout.connect(self._sync_bubble_widths)
 
         self._scroll_timer = QTimer(self)
         self._scroll_timer.setSingleShot(True)
@@ -490,6 +498,8 @@ class MeetingNoteWorkspace(QWidget):
         self._privacy_lbl.setText(tr("notetaker.privacy_footer", self._lang))
         self._too_short_lbl.setText(tr("notetaker.summary.too_short", self._lang))
         self._force_sum_btn.setText(tr("notetaker.summary.force", self._lang))
+        self._manual_summary_lbl.setText(tr("notetaker.summary.manual_hint", self._lang))
+        self._generate_summary_btn.setText(tr("notetaker.btn.generate_summary", self._lang))
         self._copy_summary_btn.setText(tr("notetaker.btn.copy", self._lang))
         self._regen_btn.setText(tr("notetaker.btn.regenerate", self._lang))
         self._action_header.setText(tr("notetaker.action_items", self._lang))
@@ -507,6 +517,9 @@ class MeetingNoteWorkspace(QWidget):
             self._interim_texts.clear()
             self._rendered_live_meeting_id = None
             self._rendered_live_count = 0
+            self._dirty_while_hidden = False
+            self._live_speakers.clear()
+            self._rendered_speaker_sig = ()
             self._qa_card.setVisible(False)
             self._stick_to_bottom = True
         self._current_meeting_id = meeting_id
@@ -539,7 +552,8 @@ class MeetingNoteWorkspace(QWidget):
                 self._rendered_live_meeting_id = None
                 self._rendered_live_count = 0
 
-        self._live_wave.set_active(active and self._current_meeting_id == self._recording_meeting_id)
+        is_rec_this = active and self._current_meeting_id == self._recording_meeting_id
+        self._live_wave.set_active(is_rec_this and self.isVisible())
         self._update_dock_controls()
         self._render_current_meeting(force_transcript_rebuild=True)
 
@@ -557,7 +571,9 @@ class MeetingNoteWorkspace(QWidget):
             self._progress_card.set_progress(title, subtitle)
             self._progress_card.set_active(True)
             self._too_short_card.setVisible(False)
+            self._manual_summary_card.setVisible(False)
             self._regen_btn.setEnabled(False)
+            self._generate_summary_btn.setEnabled(False)
 
     def set_summary_done(self, meeting_id: int, *, too_short: bool = False, error: str = "") -> None:
         if self._summarizing_meeting_id == meeting_id:
@@ -567,6 +583,7 @@ class MeetingNoteWorkspace(QWidget):
             self._progress_card.set_active(False)
             self._render_current_meeting(force_transcript_rebuild=True)
             if error:
+                self._summary_view.setVisible(True)
                 self._summary_view.setPlainText(f"{tr('notetaker.summary_error', self._lang)}: {error}")
 
     def notify_utterance(self, meeting_id: int, utt: MeetingUtterance, speaker: MeetingSpeaker) -> None:
@@ -836,6 +853,22 @@ class MeetingNoteWorkspace(QWidget):
         self._too_short_card.setVisible(False)
         sum_lay.addWidget(self._too_short_card)
 
+        self._manual_summary_card = QFrame()
+        self._manual_summary_card.setObjectName("WisprSubtleCard")
+        ms_lay = QHBoxLayout(self._manual_summary_card)
+        ms_lay.setContentsMargins(14, 12, 14, 12)
+        ms_lay.setSpacing(10)
+        self._manual_summary_lbl = QLabel(tr("notetaker.summary.manual_hint", self._lang))
+        self._manual_summary_lbl.setObjectName("FieldHint")
+        self._manual_summary_lbl.setWordWrap(True)
+        self._generate_summary_btn = QPushButton(tr("notetaker.btn.generate_summary", self._lang))
+        self._generate_summary_btn.setObjectName("WisprPillBtn")
+        self._generate_summary_btn.setCursor(Qt.CursorShape.PointingHandCursor)
+        ms_lay.addWidget(self._manual_summary_lbl, 1)
+        ms_lay.addWidget(self._generate_summary_btn)
+        self._manual_summary_card.setVisible(False)
+        sum_lay.addWidget(self._manual_summary_card)
+
         sum_hdr_row = QHBoxLayout()
         sum_hdr_row.setSpacing(8)
         sum_hdr_row.addStretch(1)
@@ -961,6 +994,7 @@ class MeetingNoteWorkspace(QWidget):
 
         self._copy_summary_btn.clicked.connect(self._on_copy_summary_clicked)
         self._regen_btn.clicked.connect(self._on_regen_clicked)
+        self._generate_summary_btn.clicked.connect(self._on_regen_clicked)
         self._force_sum_btn.clicked.connect(self._on_force_summarize_clicked)
         self._dock_state_btn.clicked.connect(self._on_dock_state_clicked)
         self._qa_scope_btn.clicked.connect(self._toggle_qa_scope)
@@ -1187,7 +1221,7 @@ class MeetingNoteWorkspace(QWidget):
             self._dock_state_btn.setText(tr("notetaker.btn.start", self._lang))
 
     def _poll_live_meters(self) -> None:
-        if not self._is_recording or self._level_provider is None:
+        if not self._is_recording or self._level_provider is None or not self.isVisible():
             return
         mic_lvl, sys_lvl, elapsed = self._level_provider()
         self._mic_bar.setValue(max(0, min(100, int(round(mic_lvl * 100)))))
@@ -1204,8 +1238,10 @@ class MeetingNoteWorkspace(QWidget):
         self._title_edit.setEnabled(has_meeting)
         self._thoughts_edit.setEnabled(has_meeting)
         self._copy_summary_btn.setEnabled(has_meeting and meeting is not None and bool(meeting.summary_md.strip()))
-        self._regen_btn.setEnabled(has_meeting and not self._is_recording and self._summarizing_meeting_id != mid)
-        self._live_wave.set_active(is_rec_this)
+        can_gen_summary = has_meeting and not self._is_recording and self._summarizing_meeting_id != mid
+        self._regen_btn.setEnabled(can_gen_summary)
+        self._generate_summary_btn.setEnabled(can_gen_summary)
+        self._live_wave.set_active(is_rec_this and self.isVisible())
         self._update_dock_controls()
 
         self._loading_ui = True
@@ -1216,7 +1252,9 @@ class MeetingNoteWorkspace(QWidget):
                 self._mode_chip.setVisible(False)
                 self._thoughts_edit.setPlainText("")
                 self._summary_view.setPlainText(tr("notetaker.empty_hint", self._lang))
+                self._summary_view.setVisible(True)
                 self._too_short_card.setVisible(False)
+                self._manual_summary_card.setVisible(False)
                 self._progress_card.set_active(False)
                 self._clear_speakers_bar()
                 self._clear_action_items()
@@ -1244,12 +1282,22 @@ class MeetingNoteWorkspace(QWidget):
                 and not meeting.summary_md.strip()
                 and self._too_short_meeting_id == mid
             )
+            show_manual_cta = (
+                has_meeting
+                and not is_sum_active
+                and not is_rec_this
+                and not show_too_short
+                and not bool(meeting.summary_md.strip())
+            )
             self._too_short_card.setVisible(show_too_short)
-            self._summary_view.setVisible(not show_too_short)
+            self._manual_summary_card.setVisible(show_manual_cta)
+            self._summary_view.setVisible(not show_too_short and not show_manual_cta)
             if meeting.summary_md.strip():
                 self._set_summary_markdown(meeting.summary_md)
             else:
-                self._summary_view.setPlainText("" if (show_too_short or is_sum_active) else tr("notetaker.no_summary", self._lang))
+                self._summary_view.setPlainText(
+                    "" if (show_too_short or show_manual_cta or is_sum_active) else tr("notetaker.no_summary", self._lang)
+                )
         finally:
             self._loading_ui = False
 
@@ -1264,12 +1312,21 @@ class MeetingNoteWorkspace(QWidget):
             if w is not None:
                 w.hide()
                 w.deleteLater()
+        self._rendered_speaker_sig = ()
+        if self._current_meeting_id is None:
+            self._live_speakers.clear()
 
-    def _render_speakers_bar(self) -> None:
+    def _render_speakers_bar(self, speakers_list: list[MeetingSpeaker] | None = None) -> None:
         self._clear_speakers_bar()
         if self._current_meeting_id is None:
             return
-        speakers = self._storage.get_speakers(self._current_meeting_id)
+        speakers = (
+            speakers_list
+            if speakers_list is not None
+            else self._storage.get_speakers(self._current_meeting_id)
+        )
+        self._live_speakers = {s.speaker_key: s for s in speakers}
+        self._rendered_speaker_sig = tuple((s.speaker_key, s.display_name) for s in speakers)
         colors = _SPEAKER_COLORS_LIGHT if self._theme == "light" else _SPEAKER_COLORS_DARK
         max_inline = 3
         for spk in speakers[:max_inline]:
@@ -1480,6 +1537,7 @@ class MeetingNoteWorkspace(QWidget):
 
         meeting = self._storage.get_meeting(mid)
         speakers = {s.speaker_key: s for s in self._storage.get_speakers(mid)}
+        self._live_speakers.update(speakers)
         utterances = self._storage.get_utterances(mid)
         flt = self._tr_search_edit.text().strip().lower()
         is_live = self._is_recording and mid == self._recording_meeting_id
@@ -1552,17 +1610,26 @@ class MeetingNoteWorkspace(QWidget):
 
     def eventFilter(self, watched, event) -> bool:  # type: ignore[override]
         if watched is self._tr_scroll.viewport() and event.type() == QEvent.Type.Resize:
-            self._sync_bubble_widths()
+            self._resize_sync_timer.start()
         return super().eventFilter(watched, event)
 
     def resizeEvent(self, event) -> None:  # type: ignore[override]
         super().resizeEvent(event)
-        self._sync_bubble_widths()
+        self._resize_sync_timer.start()
         self._update_action_scroll_height()
 
     def showEvent(self, event) -> None:  # type: ignore[override]
         super().showEvent(event)
+        if self._dirty_while_hidden:
+            self._dirty_while_hidden = False
+            self._render_current_meeting(force_transcript_rebuild=True)
+        is_rec_this = self._is_recording and self._current_meeting_id == self._recording_meeting_id
+        self._live_wave.set_active(is_rec_this)
         self._update_action_scroll_height()
+
+    def hideEvent(self, event) -> None:  # type: ignore[override]
+        super().hideEvent(event)
+        self._live_wave.set_active(False)
 
     def _make_speaker_header_label(
         self,
@@ -1712,10 +1779,34 @@ class MeetingNoteWorkspace(QWidget):
 
     # ---- Slots & Background Actions ----
 
-    def _handle_utterance_ui(self, meeting_id: int, _utt: object, _spk: object) -> None:
-        if self._current_meeting_id == meeting_id:
-            self._render_speakers_bar()
-            self._render_transcript(force_rebuild=False)
+    def _handle_utterance_ui(self, meeting_id: int, utt: object, spk: object) -> None:
+        if self._current_meeting_id != meeting_id:
+            return
+        if isinstance(spk, MeetingSpeaker):
+            self._live_speakers[spk.speaker_key] = spk
+        if not self.isVisible():
+            self._dirty_while_hidden = True
+            return
+
+        flt = self._tr_search_edit.text().strip()
+        is_live = self._is_recording and self._current_meeting_id == self._recording_meeting_id
+        if (
+            is_live
+            and not flt
+            and isinstance(utt, MeetingUtterance)
+            and self._rendered_live_meeting_id == meeting_id
+            and utt.speaker_key in self._live_speakers
+        ):
+            if isinstance(spk, MeetingSpeaker) and (spk.speaker_key, spk.display_name) not in self._rendered_speaker_sig:
+                self._render_speakers_bar()
+            self._append_live_utterance_widget(utt, self._live_speakers)
+            self._rendered_live_count += 1
+            self._render_interim_bubbles(self._live_speakers)
+            self._scroll_transcript_to_bottom()
+            return
+
+        self._render_speakers_bar()
+        self._render_transcript(force_rebuild=False)
 
     def _handle_interim_ui(self, meeting_id: int, channel: str, speaker_key: str, text: str) -> None:
         if self._current_meeting_id != meeting_id or not self._is_recording:
@@ -1724,12 +1815,19 @@ class MeetingNoteWorkspace(QWidget):
             self._interim_texts[channel] = (speaker_key, text)
         else:
             self._interim_texts.pop(channel, None)
-        speakers = {s.speaker_key: s for s in self._storage.get_speakers(meeting_id)}
-        self._render_interim_bubbles(speakers)
+        if not self.isVisible():
+            self._dirty_while_hidden = True
+            return
+        if speaker_key and speaker_key not in self._live_speakers:
+            self._live_speakers = {s.speaker_key: s for s in self._storage.get_speakers(meeting_id)}
+        self._render_interim_bubbles(self._live_speakers)
         self._scroll_transcript_to_bottom()
 
     def _handle_speakers_updated_ui(self, meeting_id: int) -> None:
         if self._current_meeting_id == meeting_id:
+            if not self.isVisible():
+                self._dirty_while_hidden = True
+                return
             self._render_speakers_bar()
             self._render_transcript(force_rebuild=True)
 

@@ -475,3 +475,76 @@ def test_notetaker_meeting_list_wraps_long_titles_without_horizontal_overflow(qt
     assert found[m1.id].toolTip() == updated_title
     assert updated_title in found[m1.id].text()
 
+
+def test_manual_summary_cta_card_and_hidden_workspace_deferral(qtbot, tmp_path: Path, monkeypatch) -> None:
+    from PySide6.QtWidgets import QApplication
+
+    storage = MeetingStorage(db_path=tmp_path / "meetings_cta.db")
+    m = storage.create_meeting(title="Manual Summary Meeting", audio_mode="dual", status="ready")
+    spk_you = storage.ensure_speaker(m.id, "you", display_name="You", color_idx=0, is_self=True)
+    storage.add_utterance(
+        m.id,
+        speaker_key="you",
+        channel="mic",
+        start_sec=1.0,
+        end_sec=4.0,
+        text="We have enough words here for a normal finished meeting without automatic summary.",
+    )
+
+    win = MeetingSideWindow(storage, lang="en", theme="dark")
+    qtbot.addWidget(win)
+    win.open_for_meeting(m.id, recording=False)
+    ws = win.workspace
+    ws._set_active_tab(2)
+    QApplication.processEvents()
+
+    assert ws._manual_summary_card.isVisible() is True
+    assert ws._generate_summary_btn.isEnabled() is True
+    assert ws._summary_view.isVisible() is False
+
+    emitted: list[tuple[int, bool]] = []
+    ws.regenerate_summary_requested.connect(lambda mid, force: emitted.append((mid, force)))
+    ws._generate_summary_btn.click()
+    assert emitted == [(m.id, False)]
+
+    # Hidden workspace defers live utterance & interim SQLite/DOM updates until showEvent
+    page = NotetakerPage(storage, lang="en", theme="dark")
+    qtbot.addWidget(page)
+    hidden_ws = page.workspace
+    m_live = storage.create_meeting(title="Live Hidden Call", audio_mode="dual", status="recording")
+    spk_live = storage.ensure_speaker(m_live.id, "you", display_name="You", color_idx=0, is_self=True)
+    hidden_ws.set_recording_state(True, m_live.id)
+    assert hidden_ws.isVisible() is False
+
+    db_utt_reads = 0
+    orig_get_utts = storage.get_utterances
+
+    def _counting_get_utts(mid: int):
+        nonlocal db_utt_reads
+        db_utt_reads += 1
+        return orig_get_utts(mid)
+
+    monkeypatch.setattr(storage, "get_utterances", _counting_get_utts)
+    utt_hidden = storage.add_utterance(
+        m_live.id,
+        speaker_key="you",
+        channel="mic",
+        start_sec=1.0,
+        end_sec=3.0,
+        text="Buffered while Hub was hidden",
+        sync_fts=False,
+    )
+    hidden_ws._handle_interim_ui(m_live.id, "mic", "you", "typing...")
+    hidden_ws._handle_utterance_ui(m_live.id, utt_hidden, spk_live)
+    assert hidden_ws._dirty_while_hidden is True
+    assert db_utt_reads == 0
+
+    page.show()
+    QApplication.processEvents()
+    assert hidden_ws.isVisible() is True
+    assert hidden_ws._dirty_while_hidden is False
+    assert db_utt_reads >= 1
+    rendered_txt = " ".join(lbl.text() for lbl in hidden_ws._committed_container.findChildren(QLabel))
+    assert "Buffered while Hub was hidden" in rendered_txt
+
+

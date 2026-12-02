@@ -57,10 +57,12 @@ _CATEGORY_INSTRUCTIONS: dict[WindowCategory, str] = {
 _TRANSFORM_SYSTEM_PROMPT = (
     "You are a precise text editor. Transform <selected_text> strictly following the spoken instruction in <command>.\n"
     "Rules:\n"
-    "1. Interpret minor voice-recognition typos in <command> by intent (e.g. 'на форме как промпт' = 'оформи как промпт').\n"
+    "1. Interpret minor voice-recognition typos in <command> by intent (e.g. 'на форме как промпт' = 'оформи как промпт'). "
+    "A standalone language name in <command> (e.g. 'Английский', 'English', 'Русский') means translate <selected_text> into that language, NOT prepend a label.\n"
     "2. If asked to condense/tighten ('ужми', 'сократи', 'condense', 'for prompt'), actively remove fluff and filler while keeping all key facts.\n"
-    "3. Never use long dashes ('—' or '–'); use commas, colons, or a short hyphen '-' instead.\n"
-    "4. Keep original language unless translation is requested. Return ONLY the transformed text: no tags, quotes, or commentary."
+    "3. When asked to structure or summarize ('Структурируй', 'Суммируй'), fix obvious ASR slips from context and NEVER invent causal links absent from <selected_text>.\n"
+    "4. Never use long dashes ('—' or '–'); use commas, colons, or a short hyphen '-' instead. Return plain Unicode symbols (e.g. ∞, →) instead of LaTeX ($\\infty$) unless LaTeX is explicitly requested.\n"
+    "5. Keep original language unless translation is requested. Return ONLY the transformed text: no tags, quotes, or commentary."
 )
 
 _KNOWN_CATEGORIES: frozenset[str] = frozenset(
@@ -180,11 +182,19 @@ def strip_transcript_wrapper(content: str) -> str:
 
 _BYPASS_CUE_RE = re.compile(
     r"(?:^|\b)(?:"
-    r"ну|типа|короче|в\s+общем|как\s+его|как\s+бы|то\s+есть|ой\s+нет|вернее|"
+    r"ну|типа|короче|в\s+общем|как\s+его|как\s+бы|то\s+есть|ой\s+нет|точнее|вернее|"
     r"ээ+|мм+|um+|uh+|erm+|like|you\s+know|i\s+mean|actually"
     r")(?:\b|$)",
     re.IGNORECASE,
 )
+
+_BYPASS_BLOCK_RE = re.compile(
+    r"\d{1,2}\.\d{2}\b|\bslash\s+\w+|[А-Яа-яЁё][A-Za-z]|[A-Za-z][А-Яа-яЁё]",
+    re.IGNORECASE | re.UNICODE,
+)
+
+_LATIN_LETTER_RE = re.compile(r"[A-Za-z]")
+_CYRILLIC_LETTER_RE = re.compile(r"[А-Яа-яЁё]")
 
 
 def should_bypass_llm(text: str, style_profile: StyleProfile | None = None) -> bool:
@@ -194,14 +204,33 @@ def should_bypass_llm(text: str, style_profile: StyleProfile | None = None) -> b
     stripped = (text or "").strip()
     if not stripped:
         return True
+    if stripped[0].islower():
+        return False
     words = stripped.split()
-    if len(words) > 5:
+    if len(words) > 3:
         return False
     if "..." in stripped or "…" in stripped:
         return False
-    if _BYPASS_CUE_RE.search(stripped):
+    if _BYPASS_CUE_RE.search(stripped) or _BYPASS_BLOCK_RE.search(stripped):
         return False
     return True
+
+
+def _detect_script_translation(src: str, out: str) -> str | None:
+    """Reject outputs that accidentally translated a predominantly English or Russian input."""
+    src_en = len(_LATIN_LETTER_RE.findall(src))
+    src_ru = len(_CYRILLIC_LETTER_RE.findall(src))
+    out_en = len(_LATIN_LETTER_RE.findall(out))
+    out_ru = len(_CYRILLIC_LETTER_RE.findall(out))
+    src_total = src_en + src_ru
+    out_total = out_en + out_ru
+    if src_total < 15 or out_total < 15:
+        return None
+    if src_en / src_total >= 0.80 and src_ru <= 2 and out_ru / out_total >= 0.80:
+        return "LLM output unexpectedly translated English input"
+    if src_ru / src_total >= 0.80 and src_en <= 2 and out_en / out_total >= 0.80:
+        return "LLM output unexpectedly translated Russian input"
+    return None
 
 
 def validate_polish_output(
@@ -211,7 +240,7 @@ def validate_polish_output(
     finish_reason: str | None = None,
     style_key: str | None = None,
 ) -> str | None:
-    """Return an error reason if LLM polish output leaked system prompt, truncated, or hallucinated."""
+    """Return an error reason if LLM polish output leaked system prompt, truncated, translated, or hallucinated."""
     if finish_reason == "length":
         return "LLM output truncated (finish_reason=length)"
 
@@ -231,6 +260,10 @@ def validate_polish_output(
     # Guard against small-model continuation hallucinations (e.g. 4-word input -> 400-char essay)
     if src_len > 0 and len(content) > max(src_len * 2.5 + 48, 120):
         return "LLM output unexpectedly expanded input text"
+
+    script_err = _detect_script_translation(prepared_text, content)
+    if script_err is not None:
+        return script_err
     return None
 
 
@@ -267,6 +300,13 @@ def _resolve_window_context(
     return (single_line, category)
 
 
+def compute_polish_max_tokens(text_len: int, *, is_ai_prompt: bool = False) -> int:
+    """Compute output token budget scaled to transcript length, expanding caps for long monologues."""
+    cap = 4096 if text_len >= 1000 else 2048
+    mult = 3 if is_ai_prompt else 2
+    return max(256, min(cap, max(0, text_len) * mult))
+
+
 def build_polish_system_prompt(
     base_prompt: str,
     *,
@@ -274,6 +314,7 @@ def build_polish_system_prompt(
     vocabulary: ParsedVocabulary | str | None = None,
     style_profile: StyleProfile | None = None,
     lang: str | None = None,
+    text_len: int = 0,
 ) -> str:
     """Build system prompt enriched with active window context, style profile, and personal vocabulary."""
     style_instruction = style_profile.instruction.strip() if style_profile is not None else ""
@@ -287,6 +328,14 @@ def build_polish_system_prompt(
         ctx_line, category = _resolve_window_context(window_context)
     vocab = _normalize_vocabulary(vocabulary)
     vocab_block = format_vocabulary_for_llm(vocab, lang=lang).strip()
+    long_hint = ""
+    if text_len >= 400:
+        is_ru = (lang or "").strip().lower().startswith("ru")
+        long_hint = (
+            "Для длинной речи обязательно разбивай текст на логические абзацы при смене темы."
+            if is_ru
+            else "For long speech, split the text into logical paragraphs on topic shifts."
+        )
 
     use_standalone_ai_prompt = (
         style_profile is not None
@@ -299,9 +348,11 @@ def build_polish_system_prompt(
             parts.append(ctx_line)
         if vocab_block:
             parts.append(vocab_block)
+        if long_hint:
+            parts.append(long_hint)
         return "\n\n".join(parts)
 
-    if not ctx_line and category is None and not vocab_block and not style_instruction:
+    if not ctx_line and category is None and not vocab_block and not style_instruction and not long_hint:
         return base_prompt
 
     parts: list[str] = []
@@ -315,6 +366,8 @@ def build_polish_system_prompt(
         parts.append(_CATEGORY_INSTRUCTIONS[category])
     if vocab_block:
         parts.append(vocab_block)
+    if long_hint:
+        parts.append(long_hint)
     return "\n\n".join(parts)
 
 
@@ -404,14 +457,15 @@ class OllamaPolisher:
         num_predict: int | None = None,
         temperature: float = 0.05,
     ) -> dict[str, object]:
+        is_long = raw_text is not None and len(raw_text) >= 1000
         opts: dict[str, object] = {
             "temperature": temperature,
-            "num_ctx": self.num_ctx,
+            "num_ctx": max(self.num_ctx, 8192) if is_long else self.num_ctx,
         }
         if num_predict is not None:
             opts["num_predict"] = num_predict
         elif raw_text is not None:
-            opts["num_predict"] = max(256, min(2048, len(raw_text) * 2))
+            opts["num_predict"] = compute_polish_max_tokens(len(raw_text), is_ai_prompt=False)
         if self.num_gpu is not None:
             opts["num_gpu"] = self.num_gpu
         return opts
@@ -497,11 +551,19 @@ class OllamaPolisher:
             vocabulary=self.vocabulary,
             style_profile=effective_style,
             lang=self.lang,
+            text_len=len(prepared_text),
         )
         temperature = effective_style.temperature if effective_style is not None else 0.05
-        num_predict = None
-        if effective_style is not None and effective_style.key == "ai_prompt" and not is_short_prompt_guard:
-            num_predict = max(256, min(2048, len(prepared_text) * 3))
+        is_ai_prompt_budget = (
+            effective_style is not None
+            and effective_style.key == "ai_prompt"
+            and not is_short_prompt_guard
+        )
+        num_predict = (
+            compute_polish_max_tokens(len(prepared_text), is_ai_prompt=True)
+            if is_ai_prompt_budget
+            else None
+        )
 
         payload = {
             "model": self.model,

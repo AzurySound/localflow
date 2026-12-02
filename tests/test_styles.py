@@ -115,12 +115,24 @@ def test_apply_style_postprocessing_trailing_period_rules() -> None:
     assert apply_style_postprocessing(long_msg, alive) == long_msg[:-1]
     assert apply_style_postprocessing("Сделай план.", prompt) == "Сделай план"
 
-    # Preserves ?, !, ..., common abbreviations, and decimal numbers
+    # Preserves ?, !, ..., common abbreviations, and standalone numbered list markers
     assert apply_style_postprocessing("Как дела?", alive) == "Как дела?"
     assert apply_style_postprocessing("Круто!", alive) == "Круто!"
     assert apply_style_postprocessing("Ну такое...", alive) == "Ну такое..."
     assert apply_style_postprocessing("Фрукты, овощи и т.д.", alive) == "Фрукты, овощи и т.д."
+    assert apply_style_postprocessing("Событие 2025 г.", alive) == "Событие 2025 г."
+    assert apply_style_postprocessing("В XXI в.", alive) == "В XXI в."
+    assert apply_style_postprocessing("1.", alive) == "1."
+    assert apply_style_postprocessing("Список:\n2.", alive) == "Список:\n2."
     assert apply_style_postprocessing("Версия v1.0", alive) == "Версия v1.0"
+
+    # Must NOT treat Russian words ending in -в/-г or trailing sentence numbers as abbreviations
+    assert (
+        apply_style_postprocessing("Никита смотрит тебя сразу с двух аккаунтов.", prompt)
+        == "Никита смотрит тебя сразу с двух аккаунтов"
+    )
+    assert apply_style_postprocessing("Надо было загадывать 3.", alive) == "Надо было загадывать 3"
+    assert apply_style_postprocessing("Отсчитывает до времени 12:00.", prompt) == "Отсчитывает до времени 12:00"
 
     # ai_prompt deterministically strips accidental markdown bold markers
     assert apply_style_postprocessing("План:\n- **Шаг 1**: тест.", prompt) == "План:\n- Шаг 1: тест"

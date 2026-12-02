@@ -7,11 +7,13 @@ from collections.abc import Callable
 from datetime import datetime, timezone
 import logging
 import threading
+import time
 
 import numpy as np
 
 from localflow.asr.whisper_engine import TranscriptSegment, WhisperEngine
 from localflow.audio.loopback_recorder import AudioMode, AudioSegment, MeetingAudioRecorder
+from localflow.diagnostics import log_slow_op
 from localflow.i18n import tr
 from localflow.notetaker.diarizer import (
     OnlineSpeakerTracker,
@@ -192,9 +194,18 @@ class MeetingSession:
         if not self._stop_event.is_set():
             with self._cond:
                 self._segments_queue.append(seg)
+                qlen = len(self._segments_queue)
                 if self._pending_preview is not None and self._pending_preview[0] == seg.channel:
                     self._pending_preview = None
                 self._cond.notify()
+            if qlen >= 4:
+                seg_dur = max(0.0, float(seg.end_sec) - float(seg.start_sec))
+                logger.warning(
+                    "Meeting segment queue backlog=%d (latest channel=%s dur=%.2fs)",
+                    qlen,
+                    seg.channel,
+                    seg_dur,
+                )
 
     def _enqueue_preview(self, channel: str, audio: np.ndarray) -> None:
         if not self._stop_event.is_set():
@@ -238,7 +249,18 @@ class MeetingSession:
             return
 
         prompt = self._build_effective_prompt()
+        seg_dur = max(0.0, float(seg.end_sec) - float(seg.start_sec))
 
+        st = getattr(self.whisper_engine, "status", None)
+        if st is not None and not getattr(st, "ready", True):
+            deadline = time.monotonic() + 6.0
+            while not self._stop_event.is_set() and time.monotonic() < deadline:
+                time.sleep(0.25)
+                st = getattr(self.whisper_engine, "status", None)
+                if st is None or getattr(st, "ready", True):
+                    break
+
+        t_asr = time.monotonic()
         try:
             asr_segments = self._transcribe_segments_safe(
                 seg.audio, prompt=prompt, language=self._locked_language
@@ -266,6 +288,20 @@ class MeetingSession:
         except Exception as exc:
             logger.warning("Meeting ASR failed on %s segment: %s", seg.channel, exc)
             return
+        asr_elapsed = time.monotonic() - t_asr
+        with self._cond:
+            q_rem = len(self._segments_queue)
+        log_slow_op(
+            logger,
+            "meeting_asr",
+            asr_elapsed,
+            warn_sec=3.0,
+            info_sec=1.5,
+            channel=seg.channel,
+            audio_sec=round(seg_dur, 2),
+            rtf=round(asr_elapsed / max(0.1, seg_dur), 2),
+            queue=q_rem,
+        )
 
         if not asr_segments:
             return
@@ -318,6 +354,7 @@ class MeetingSession:
                 start_sec=abs_start,
                 end_sec=abs_end,
                 text=clean_text,
+                sync_fts=False,
             )
             if speaker_key != "you":
                 self._remote_utterance_ids.append(utt.id)
@@ -346,23 +383,30 @@ class MeetingSession:
         meeting = self._meeting
         if meeting is None or self._stop_event.is_set() or self.on_interim_text is None:
             return
+        with self._cond:
+            if self._segments_queue:
+                return
         if audio.size == 0:
             spk_key = "you" if (channel == "mic" and meeting.audio_mode == "dual") else self._last_remote_speaker_key
             self.on_interim_text(meeting.id, channel, spk_key, "")
             return
         prompt = self._build_effective_prompt()
         text = ""
+        t_prev = time.monotonic()
         try:
             if hasattr(self.whisper_engine, "transcribe"):
+                kwargs: dict[str, object] = {"initial_prompt": prompt, "beam_size": 1}
                 if self._locked_language is not None:
+                    kwargs["language"] = self._locked_language
+                try:
+                    text = self.whisper_engine.transcribe(audio, **kwargs)
+                except TypeError:
+                    kwargs.pop("beam_size", None)
                     try:
-                        text = self.whisper_engine.transcribe(
-                            audio, initial_prompt=prompt, language=self._locked_language
-                        )
+                        text = self.whisper_engine.transcribe(audio, **kwargs)
                     except TypeError:
-                        text = self.whisper_engine.transcribe(audio, initial_prompt=prompt)
-                else:
-                    text = self.whisper_engine.transcribe(audio, initial_prompt=prompt)
+                        kwargs.pop("language", None)
+                        text = self.whisper_engine.transcribe(audio, **kwargs)
             else:
                 segs = self._transcribe_segments_safe(
                     audio, prompt=prompt, language=self._locked_language
@@ -371,6 +415,15 @@ class MeetingSession:
         except Exception as exc:
             logger.debug("Meeting interim preview ASR failed: %s", exc)
             return
+        log_slow_op(
+            logger,
+            "meeting_preview",
+            time.monotonic() - t_prev,
+            warn_sec=2.5,
+            info_sec=1.5,
+            channel=channel,
+            audio_sec=round(float(audio.size) / 16000.0, 2),
+        )
         clean = self._apply_vocab(text)
         if not clean:
             return
@@ -437,18 +490,24 @@ class MeetingSession:
         if meeting is None:
             return None
 
+        t0 = time.monotonic()
         duration = self.recorder.elapsed_sec
+        t_rec = time.monotonic()
         self.recorder.stop()
+        rec_sec = time.monotonic() - t_rec
         self._stop_event.set()
         with self._cond:
             self._pending_preview = None
             self._segments_queue.append(None)
             self._cond.notify_all()
 
+        t_join = time.monotonic()
         if self._worker is not None:
             self._worker.join(timeout=30.0)
             self._worker = None
+        join_sec = time.monotonic() - t_join
 
+        t_refine = time.monotonic()
         if len(self._utterance_embeddings) >= 2:
             remap = refine_speaker_clusters(self._utterance_embeddings)
             full_remap: dict[int, str] = dict(remap)
@@ -495,7 +554,9 @@ class MeetingSession:
             self.storage.apply_speaker_remap(meeting.id, full_remap, speaker_names)
             if self.on_speakers_updated is not None:
                 self.on_speakers_updated(meeting.id)
+        refine_sec = time.monotonic() - t_refine
 
+        t_db = time.monotonic()
         ended_at = datetime.now(timezone.utc).isoformat()
         self.storage.update_meeting(
             meeting.id,
@@ -504,5 +565,20 @@ class MeetingSession:
             status="ready",
         )
         updated = self.storage.get_meeting(meeting.id)
+        db_sec = time.monotonic() - t_db
         self._meeting = None
+        log_slow_op(
+            logger,
+            "meeting_stop",
+            time.monotonic() - t0,
+            warn_sec=3.0,
+            info_sec=0.5,
+            meeting_id=meeting.id,
+            audio_dur=round(duration, 1),
+            rec_sec=round(rec_sec, 2),
+            join_sec=round(join_sec, 2),
+            refine_sec=round(refine_sec, 2),
+            db_sec=round(db_sec, 2),
+            embs=len(self._utterance_embeddings),
+        )
         return updated

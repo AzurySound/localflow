@@ -144,6 +144,14 @@ class TestWindowContext(unittest.TestCase):
             classify_window("chrome.exe", "Daily Mail - Google Chrome").category,
             "general",
         )
+        self.assertEqual(
+            classify_window("chrome.exe", "Egor - Twitch - Google Chrome").category,
+            "messenger",
+        )
+        self.assertEqual(
+            classify_window("chrome.exe", "Stream Chat - Kick - Google Chrome").category,
+            "messenger",
+        )
 
     def test_mail_docs_apps(self) -> None:
         self.assertEqual(classify_window("OUTLOOK.EXE", "Re: Release").category, "mail_docs")

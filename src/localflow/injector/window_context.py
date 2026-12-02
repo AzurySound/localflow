@@ -204,6 +204,10 @@ _BROWSER_MESSENGER_KEYWORDS = (
     "microsoft teams",
     "vk мессенджер",
     "вконтакте",
+    "twitch",
+    "kick",
+    "goodgame",
+    "vk play",
 )
 
 _BROWSER_MAIL_DOCS_KEYWORDS = (

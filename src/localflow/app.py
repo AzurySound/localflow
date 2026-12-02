@@ -35,6 +35,7 @@ from localflow.config import (
     load_config,
     save_config,
 )
+from localflow.diagnostics import UiFreezeWatchdog, configure_logging, log_slow_op
 from localflow.hotkey.capslock_hook import GlobalHotkeyListener
 from localflow.i18n import LanguageCode, normalize_language, tr
 from localflow.injector.win32_paste import Win32TextInjector
@@ -79,13 +80,7 @@ logger = logging.getLogger("localflow")
 
 
 def _setup_logging() -> None:
-    if logger.handlers:
-        return
-    log_path = get_app_data_dir() / "localflow.log"
-    handler = logging.FileHandler(log_path, encoding="utf-8")
-    handler.setFormatter(logging.Formatter("%(asctime)s [%(levelname)s] %(name)s: %(message)s"))
-    logger.addHandler(handler)
-    logger.setLevel(logging.INFO)
+    configure_logging()
 
 
 class AppState(str, Enum):
@@ -262,6 +257,8 @@ class LocalFlowController(QObject):
         self._tray.show()
         self._restore_pill_idle()
         self._hotkey.start()
+        self._freeze_watchdog = UiFreezeWatchdog(self)
+        self._freeze_watchdog.start()
         self._load_asr_async()
 
         if not self._config.first_run_completed:
@@ -757,8 +754,9 @@ class LocalFlowController(QObject):
         self._settings.notetaker_tab.set_recording_state(False, None)
         self._meeting_window.workspace.set_recording_state(False, None)
         if mid is not None:
-            self._settings.notetaker_tab.notify_summary_step(mid, "refine", 1, 2)
-            self._meeting_window.workspace.set_summary_step(mid, "refine", 1, 2)
+            total_steps = 2 if (self._config.llm_enabled and self._config.notetaker_auto_summary) else 1
+            self._settings.notetaker_tab.notify_summary_step(mid, "refine", 1, total_steps)
+            self._meeting_window.workspace.set_summary_step(mid, "refine", 1, total_steps)
         self._restore_pill_idle()
 
         def _worker() -> None:
@@ -804,9 +802,12 @@ class LocalFlowController(QObject):
 
         self._settings.notetaker_tab.refresh_meetings(select_id=meeting_id)
         self._meeting_window.workspace.set_meeting(meeting_id)
-        if self._config.llm_enabled:
+        if self._config.llm_enabled and self._config.notetaker_auto_summary:
             self._run_meeting_summary_async(meeting_id, force=False)
         else:
+            rec = self._meeting_storage.get_meeting(meeting_id)
+            if rec is not None and rec.status in ("recording", "summarizing"):
+                self._meeting_storage.update_meeting(meeting_id, status="ready")
             self._meeting_summary_done.emit(meeting_id, False, "")
 
     def _run_meeting_summary_async(self, meeting_id: int, force: bool = False) -> None:
@@ -820,6 +821,7 @@ class LocalFlowController(QObject):
         self._meeting_summary_step.emit(meeting_id, "analyze", 1, 2)
 
         def _worker() -> None:
+            t0 = time.monotonic()
             try:
                 summarizer = MeetingSummarizer(polisher)  # type: ignore[arg-type]
                 res = summarizer.summarize_meeting(
@@ -831,8 +833,26 @@ class LocalFlowController(QObject):
                         meeting_id, stage, step, total
                     ),
                 )
+                log_slow_op(
+                    logger,
+                    "meeting_summary",
+                    time.monotonic() - t0,
+                    warn_sec=30.0,
+                    info_sec=1.0,
+                    meeting_id=meeting_id,
+                    force=force,
+                    too_short=res.too_short,
+                )
                 self._meeting_summary_done.emit(meeting_id, res.too_short, "")
             except Exception as exc:
+                log_slow_op(
+                    logger,
+                    "meeting_summary_error",
+                    time.monotonic() - t0,
+                    warn_sec=0.0,
+                    meeting_id=meeting_id,
+                    err=str(exc)[:120],
+                )
                 storage.update_meeting(meeting_id, status="error")
                 self._meeting_summary_done.emit(meeting_id, False, str(exc))
 
@@ -1171,6 +1191,8 @@ class LocalFlowController(QObject):
         session = ChunkedASRSession(
             self._asr,
             on_partial_text=lambda text, gen=session_gen: self._partial_text_ready.emit(gen, text),
+            fallback_lang="ru" if self._lang.startswith("ru") else "en",
+            base_prompt=str(getattr(self._asr, "initial_prompt", "") or ""),
         )
         silence_sec = (
             self._config.silence_auto_stop_sec if self._config.silence_auto_stop_enabled else None
@@ -1277,7 +1299,7 @@ class LocalFlowController(QObject):
                     use_full_gpu_pass = (
                         asr.status.device == "cuda"
                         and full_audio.size > 0
-                        and duration_sec <= 60.0
+                        and duration_sec <= 600.0
                     )
                     if use_full_gpu_pass:
                         session.cancel()
@@ -1720,12 +1742,19 @@ class LocalFlowController(QObject):
         if not should_evict_llm and new_cfg.llm_enabled and new_cfg.ollama_warmup_on_start:
             self._pool.start(_FnWorker(self._polisher.warmup))
 
+        vocab = parse_vocabulary(new_cfg.custom_vocabulary)
+        self._meeting_session.vocabulary = vocab
+        self._meeting_session.whisper_prompt = new_cfg.whisper_initial_prompt
+        self._meeting_session.diarization_enabled = new_cfg.notetaker_diarization_enabled
+        self._meeting_session.lang = self._lang
+
         if whisper_changed:
-            self._asr.unload()
+            old_asr = self._asr
             self._asr = self._build_asr(new_cfg)
+            self._meeting_session.whisper_engine = self._asr
+            old_asr.unload()
             self._load_asr_async()
         else:
-            vocab = parse_vocabulary(new_cfg.custom_vocabulary)
             effective_prompt = build_whisper_initial_prompt(new_cfg.whisper_initial_prompt, vocab)
             self._asr.set_initial_prompt(effective_prompt)
 
@@ -1733,6 +1762,7 @@ class LocalFlowController(QObject):
         if self._shutting_down:
             return
         self._shutting_down = True
+        self._freeze_watchdog.stop()
         try:
             self._app.styleHints().colorSchemeChanged.disconnect(self._on_system_theme_changed)
         except Exception:

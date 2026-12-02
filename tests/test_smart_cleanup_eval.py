@@ -124,6 +124,9 @@ def test_should_bypass_llm_fast_path() -> None:
     assert should_bypass_llm("Привет, как дела?", STYLE_PROFILES["messenger_alive"]) is True
     assert should_bypass_llm("Ну, то есть он упал?", STYLE_PROFILES["ai_prompt"]) is False
     assert should_bypass_llm("Давай... проверим.", STYLE_PROFILES["ai_prompt"]) is False
+    assert should_bypass_llm("Созвониться в 13.00.", STYLE_PROFILES["mail_docs"]) is False
+    assert should_bypass_llm("Напиши slash prediction.", STYLE_PROFILES["ai_prompt"]) is False
+    assert should_bypass_llm("обсудить задачу с марком", STYLE_PROFILES["mail_docs"]) is False
     assert (
         should_bypass_llm(
             "Сделай кнопку зелёной и проверь валидацию формы.",
@@ -131,6 +134,51 @@ def test_should_bypass_llm_fast_path() -> None:
         )
         is False
     )
+
+
+def test_validate_polish_output_rejects_unexpected_script_translation() -> None:
+    err_en_ru = validate_polish_output(
+        "Давай проведем получасовую сессию",
+        "Let's have a half an hour session.",
+    )
+    assert err_en_ru is not None and "english" in err_en_ru.lower()
+
+    err_ru_en = validate_polish_output(
+        "Let's check the release notes now.",
+        "Давай проверим заметки к релизу сейчас.",
+    )
+    assert err_ru_en is not None and "russian" in err_ru_en.lower()
+
+    # Bilingual technical Russian with Latin IT terms must still pass
+    assert (
+        validate_polish_output(
+            "Добавь fallback на Whisper API.",
+            "Ну типа добавь fallback на Whisper API.",
+        )
+        is None
+    )
+
+
+def test_ollama_polisher_scales_ctx_and_paragraph_hint_for_long_speech() -> None:
+    captured_payloads: list[dict] = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        captured_payloads.append(json.loads(request.content.decode("utf-8")))
+        return httpx.Response(
+            200,
+            json={"message": {"content": "Абзац один.\n\nАбзац два." + (" слово" * 160)}},
+        )
+
+    pol = OllamaPolisher(
+        num_ctx=4096,
+        lang="ru",
+        client=httpx.Client(transport=httpx.MockTransport(handler)),
+    )
+    long_input = ("Это длинный монолог для проверки контекста и абзацев. " * 22).strip()
+    res = pol.polish(long_input)
+    assert res.used_llm is True
+    assert captured_payloads[0]["options"]["num_ctx"] == 8192
+    assert "логические абзацы" in captured_payloads[0]["messages"][0]["content"]
 
 
 def test_vocabulary_wildcard_stems_count_and_localization() -> None:

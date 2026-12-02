@@ -61,3 +61,26 @@ def test_meeting_crud_speakers_utterances_and_fts(tmp_path: Path) -> None:
     assert storage.get_meeting(m.id) is None
     assert storage.list_meetings() == []
     assert storage.search_fts("Kubernetes") == []
+
+
+def test_add_utterance_sync_fts_false_defers_until_sync_meeting_fts(tmp_path: Path) -> None:
+    storage = MeetingStorage(db_path=tmp_path / "meetings_deferred_fts.db")
+    m = storage.create_meeting(title="Deferred FTS", audio_mode="dual")
+    storage.ensure_speaker(m.id, "you", display_name="You", color_idx=0, is_self=True)
+
+    storage.add_utterance(
+        m.id,
+        speaker_key="you",
+        channel="mic",
+        start_sec=1.0,
+        end_sec=2.5,
+        text="UniqueTokenXyz during live call",
+        sync_fts=False,
+    )
+    assert storage.search_fts("UniqueTokenXyz") == []
+
+    storage.sync_meeting_fts(m.id)
+    hits = storage.search_fts("UniqueTokenXyz")
+    assert len(hits) == 1
+    assert hits[0].meeting_id == m.id
+

@@ -5,12 +5,17 @@ from __future__ import annotations
 from contextlib import contextmanager
 from dataclasses import dataclass
 from datetime import datetime, timezone
+import logging
 from pathlib import Path
 import re
 import sqlite3
+import time
 from typing import Iterator
 
 from localflow.config import get_app_data_dir
+from localflow.diagnostics import log_slow_op
+
+logger = logging.getLogger("localflow.notetaker.storage")
 
 
 def format_timestamp(seconds: float) -> str:
@@ -101,6 +106,7 @@ class MeetingStorage:
         conn = sqlite3.connect(self.db_path, timeout=8.0)
         conn.row_factory = sqlite3.Row
         conn.execute("PRAGMA foreign_keys = ON;")
+        conn.execute("PRAGMA busy_timeout = 8000;")
         try:
             yield conn
         finally:
@@ -453,6 +459,7 @@ class MeetingStorage:
         start_sec: float,
         end_sec: float,
         text: str,
+        sync_fts: bool = True,
     ) -> MeetingUtterance:
         clean = text.strip()
         with self._connect() as conn:
@@ -464,7 +471,8 @@ class MeetingStorage:
                 (meeting_id, speaker_key, channel, float(start_sec), float(end_sec), clean),
             )
             utt_id = int(cur.lastrowid)
-            self._sync_fts(conn, meeting_id)
+            if sync_fts:
+                self._sync_fts(conn, meeting_id)
             conn.commit()
             return MeetingUtterance(
                 id=utt_id,
@@ -475,6 +483,21 @@ class MeetingStorage:
                 end_sec=float(end_sec),
                 text=clean,
             )
+
+    def sync_meeting_fts(self, meeting_id: int) -> None:
+        """Rebuild the FTS5 index row for a meeting."""
+        t0 = time.monotonic()
+        with self._connect() as conn:
+            self._sync_fts(conn, meeting_id)
+            conn.commit()
+        log_slow_op(
+            logger,
+            "meeting_sync_fts",
+            time.monotonic() - t0,
+            warn_sec=1.0,
+            info_sec=0.5,
+            meeting_id=meeting_id,
+        )
 
     def update_utterance_speaker(self, utterance_id: int, new_speaker_key: str) -> None:
         with self._connect() as conn:

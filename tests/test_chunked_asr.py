@@ -145,6 +145,45 @@ class TestChunkedASRSession(unittest.TestCase):
         self.assertEqual(partials, [])
         self.assertEqual(asr.calls, [1])
 
+    def test_language_retry_lock_and_rolling_prompt_continuity(self) -> None:
+        class _LangFakeASR:
+            def __init__(self) -> None:
+                self.calls: list[tuple[int, str | None, str | None]] = []
+                self.last_detected_language: tuple[str, float] | None = None
+
+            def transcribe(
+                self,
+                audio: np.ndarray,
+                *,
+                initial_prompt: str | None = None,
+                language: str | None = None,
+            ) -> str:
+                tag = int(round(float(audio[0]) * 1000))
+                self.calls.append((tag, initial_prompt, language))
+                if tag == 1 and language is None:
+                    self.last_detected_language = ("yo", 0.30)
+                    return "Yo"
+                self.last_detected_language = ("ru", 0.92)
+                return f"слово{tag} один два три"
+
+        asr = _LangFakeASR()
+        session = ChunkedASRSession(asr, fallback_lang="ru", base_prompt="LocalFlow")
+        session.submit(_tagged_audio(1))
+        session.submit(_tagged_audio(2))
+        session.submit(_tagged_audio(3))
+        out = session.finalize(_tagged_audio(4))
+
+        self.assertEqual(
+            out,
+            "слово1 один два три слово2 один два три слово3 один два три слово4 один два три",
+        )
+        # Chunk 1 retried with fallback_lang='ru'; chunks 3 & 4 locked to 'ru' with rolling tail context
+        self.assertEqual(asr.calls[0], (1, "LocalFlow", None))
+        self.assertEqual(asr.calls[1], (1, "LocalFlow", "ru"))
+        self.assertEqual(asr.calls[3][2], "ru")
+        self.assertIn("слово2 один два три", asr.calls[3][1] or "")
+        self.assertEqual(asr.calls[4][2], "ru")
+
 
 if __name__ == "__main__":
     unittest.main()

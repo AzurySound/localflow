@@ -207,9 +207,11 @@ class WhisperEngine:
         effective_prompt: str,
         *,
         language: str | None = None,
+        beam_size: int | None = None,
     ):
         """Invoke faster-whisper with anti-hallucination decoding guards."""
         assert self._model is not None
+        effective_beam = self.beam_size if beam_size is None else max(1, int(beam_size))
         vad_params = {
             "min_silence_duration_ms": 350,
             "speech_pad_ms": 180,
@@ -219,7 +221,7 @@ class WhisperEngine:
             return self._model.transcribe(
                 audio,
                 language=language,
-                beam_size=self.beam_size,
+                beam_size=effective_beam,
                 vad_filter=True,
                 vad_parameters=vad_params,
                 condition_on_previous_text=False,
@@ -233,7 +235,7 @@ class WhisperEngine:
             return self._model.transcribe(
                 audio,
                 language=language,
-                beam_size=self.beam_size,
+                beam_size=effective_beam,
                 vad_filter=True,
                 vad_parameters={"min_silence_duration_ms": 350},
                 condition_on_previous_text=False,
@@ -266,6 +268,7 @@ class WhisperEngine:
         *,
         initial_prompt: str | None = None,
         language: str | None = None,
+        beam_size: int | None = None,
     ) -> str:
         """Transcribe a 16 kHz mono float32 numpy array."""
         trimmed = trim_edge_silence(audio)
@@ -276,7 +279,12 @@ class WhisperEngine:
             if self._model is None:
                 raise RuntimeError("ASR model is not loaded yet.")
             effective_prompt = self.initial_prompt if initial_prompt is None else initial_prompt
-            segments, info = self._run_model_transcribe(trimmed, effective_prompt, language=language)
+            segments, info = self._run_model_transcribe(
+                trimmed,
+                effective_prompt,
+                language=language,
+                beam_size=beam_size,
+            )
             self._record_detected_language(info)
             parts = [txt for seg in segments if (txt := self._filter_segment_text(seg))]
             return clean_whisper_hallucinations(" ".join(parts).strip())

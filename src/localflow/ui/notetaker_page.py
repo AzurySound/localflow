@@ -61,7 +61,7 @@ class NotetakerPage(QWidget):
 
         self._sidebar_timer = QTimer(self)
         self._sidebar_timer.setInterval(500)
-        self._sidebar_timer.timeout.connect(self._update_record_button_text)
+        self._sidebar_timer.timeout.connect(self._on_sidebar_timer_tick)
 
         self._build_ui(llm_factory)
         self._connect_signals()
@@ -293,6 +293,16 @@ class NotetakerPage(QWidget):
 
         self._workspace.set_meeting(chosen_id)
         self._update_util_buttons()
+
+    def _on_sidebar_timer_tick(self) -> None:
+        if not self.isVisible():
+            return
+        self._update_record_button_text()
+
+    def showEvent(self, event) -> None:  # type: ignore[override]
+        super().showEvent(event)
+        if self._is_recording:
+            self._update_record_button_text()
 
     def _update_record_button_text(self) -> None:
         if self._is_recording:

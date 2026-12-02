@@ -40,6 +40,7 @@ from PySide6.QtWidgets import (
 from localflow import __version__
 from localflow.audio.recorder import list_input_devices
 from localflow.audio.sound_fx import play_cue
+from localflow.diagnostics import get_log_path
 from localflow.config import (
     AppConfig,
     DEFAULT_LLM_SYSTEM_PROMPT,
@@ -1947,6 +1948,13 @@ class SettingsWindow(QWidget):
         self._bind_text(self._live_preview_check, "settings.live_preview")
         ux_form.addRow(self._live_preview_check)
 
+        self._notetaker_auto_summary_check = QCheckBox(
+            tr("settings.notetaker_auto_summary", self._lang)
+        )
+        self._notetaker_auto_summary_check.setChecked(self._config.notetaker_auto_summary)
+        self._bind_text(self._notetaker_auto_summary_check, "settings.notetaker_auto_summary")
+        ux_form.addRow(self._notetaker_auto_summary_check)
+
         self._restore_cb_check = QCheckBox(tr("settings.restore_cb", self._lang))
         self._restore_cb_check.setChecked(self._config.paste_restore_clipboard)
         self._bind_text(self._restore_cb_check, "settings.restore_cb")
@@ -2032,6 +2040,25 @@ class SettingsWindow(QWidget):
         self._open_storage_btn.clicked.connect(lambda: self._open_folder_in_explorer(get_app_data_dir()))
         storage_row.addWidget(self._open_storage_btn)
         self._add_form_row(storage_form, "settings.storage_folder_lbl", storage_row)
+
+        log_row = QHBoxLayout()
+        log_row.setSpacing(8)
+        self._log_path_lbl = QLabel(str(get_log_path()))
+        self._log_path_lbl.setObjectName("mutedMeta")
+        self._log_path_lbl.setWordWrap(True)
+        self._log_path_lbl.setTextInteractionFlags(Qt.TextInteractionFlag.TextSelectableByMouse)
+        log_row.addWidget(self._log_path_lbl, stretch=1)
+
+        self._open_log_btn = QPushButton(tr("settings.open_log", self._lang))
+        self._open_log_btn.setObjectName("secondary")
+        self._open_log_btn.setSizePolicy(QSizePolicy.Policy.Fixed, QSizePolicy.Policy.Fixed)
+        self._open_log_btn.setCursor(Qt.CursorShape.PointingHandCursor)
+        self._bind_text(self._open_log_btn, "settings.open_log")
+        self._open_log_btn.clicked.connect(
+            lambda: self._open_file_or_dir(get_log_path(), get_app_data_dir())
+        )
+        log_row.addWidget(self._open_log_btn)
+        self._add_form_row(storage_form, "settings.log_file_lbl", log_row)
         cards_layout.addWidget(storage_card)
 
         cards_layout.addStretch()
@@ -2295,6 +2322,18 @@ class SettingsWindow(QWidget):
         except Exception:
             pass
 
+    @staticmethod
+    def _open_file_or_dir(target: Path, fallback_dir: Path) -> None:
+        try:
+            import os
+
+            if target.exists() and hasattr(os, "startfile"):
+                os.startfile(str(target))  # type: ignore[attr-defined]
+                return
+        except Exception:
+            pass
+        SettingsWindow._open_folder_in_explorer(fallback_dir)
+
     def _open_active_download_folder(self) -> None:
         target = self._active_dl_dest or get_app_data_dir()
         self._open_folder_in_explorer(target)
@@ -2439,6 +2478,7 @@ class SettingsWindow(QWidget):
         self._atc_browse_btn.setEnabled(cfg.timer_commands_enabled)
         self._show_idle_bar_check.setChecked(cfg.show_idle_bar)
         self._live_preview_check.setChecked(cfg.live_preview_enabled)
+        self._notetaker_auto_summary_check.setChecked(cfg.notetaker_auto_summary)
 
         self._theme_combo.blockSignals(True)
         t_idx = self._theme_combo.findData(cfg.theme)
@@ -2518,6 +2558,7 @@ class SettingsWindow(QWidget):
                 "atc_launch_command": self._atc_path_edit.text().strip(),
                 "show_idle_bar": self._show_idle_bar_check.isChecked(),
                 "live_preview_enabled": self._live_preview_check.isChecked(),
+                "notetaker_auto_summary": self._notetaker_auto_summary_check.isChecked(),
                 "language": language,
                 "theme": str(self._theme_combo.currentData() or "system"),
                 "silence_auto_stop_enabled": self._silence_auto_stop_check.isChecked(),

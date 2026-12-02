@@ -250,6 +250,8 @@ class MeetingAudioRecorder:
 
         self._mic_stream: sd.InputStream | None = None
         self._pa = None
+        self._pa_continue: int = 0
+        self._pa_complete: int = 1
         self._loopback_stream = None
         self._loopback_rate: int = 48000
         self._loopback_channels: int = 2
@@ -258,6 +260,10 @@ class MeetingAudioRecorder:
         self._last_mic_callback_at: float = 0.0
         self._mic_callbacks_seen: int = 0
         self._last_cb_error_log_at: float = 0.0
+        self._loopback_retry_failures: int = 0
+        self._loopback_next_retry_at: float = 0.0
+        self._mic_retry_failures: int = 0
+        self._mic_next_retry_at: float = 0.0
 
         self._watchdog_stop = threading.Event()
         self._watchdog_thread: threading.Thread | None = None
@@ -271,7 +277,7 @@ class MeetingAudioRecorder:
         self._on_segment: Callable[[AudioSegment], None] | None = None
         self._on_preview: Callable[[AudioChannel, np.ndarray], None] | None = None
         self._on_error: Callable[[str], None] | None = None
-        self._preview_interval_sec: float = 1.15
+        self._preview_interval_sec: float = 1.8
         self._last_mic_preview_at: float = 0.0
         self._last_sys_preview_at: float = 0.0
 
@@ -396,6 +402,10 @@ class MeetingAudioRecorder:
             self._last_sys_preview_at = 0.0
             self._mic_callbacks_seen = 0
             self._last_loopback_callback_at = 0.0
+            self._loopback_retry_failures = 0
+            self._loopback_next_retry_at = 0.0
+            self._mic_retry_failures = 0
+            self._mic_next_retry_at = 0.0
 
             self._mic_segmenter = self._make_mic_segmenter(pause_ms)
             self._sys_segmenter = (
@@ -442,10 +452,14 @@ class MeetingAudioRecorder:
         )
         self._mic_stream.start()
         self._last_mic_callback_at = time.monotonic()
+        self._mic_retry_failures = 0
+        self._mic_next_retry_at = 0.0
 
     def _start_loopback_locked(self, loopback_device_index: int | None) -> None:
         import pyaudiowpatch as pyaudio
 
+        self._pa_continue = int(getattr(pyaudio, "paContinue", 0))
+        self._pa_complete = int(getattr(pyaudio, "paComplete", 1))
         pa = pyaudio.PyAudio()
         self._pa = pa
         target_info = None
@@ -500,6 +514,8 @@ class MeetingAudioRecorder:
         now = time.monotonic()
         self._loopback_started_at = now
         self._last_loopback_callback_at = now
+        self._loopback_retry_failures = 0
+        self._loopback_next_retry_at = 0.0
         logger.info(
             "WASAPI loopback active on %r (%d Hz, %d ch)",
             target_info.get("name", "?"),
@@ -519,16 +535,14 @@ class MeetingAudioRecorder:
             if not self._recording:
                 break
 
+            now = time.monotonic()
             if self._audio_mode == "dual":
-                now = time.monotonic()
                 stream = self._loopback_stream
                 reason: str | None = None
                 if stream is None:
                     reason = "stream_missing"
                 elif not self._is_loopback_stream_active(stream):
                     reason = "stream_inactive"
-                elif now - self._last_loopback_callback_at > self._loopback_stall_timeout_sec:
-                    reason = "callback_stalled"
                 elif self._requested_loopback_index is None:
                     cur_ep = get_default_render_endpoint_id()
                     if (
@@ -537,24 +551,26 @@ class MeetingAudioRecorder:
                         and cur_ep != self._active_render_endpoint_id
                     ):
                         reason = "default_output_changed"
-                if reason is not None:
+                if reason is not None and now >= self._loopback_next_retry_at:
                     self._recover_loopback(reason)
 
             mic_stream = self._mic_stream
             mic_reason: str | None = None
+            mic_now = time.monotonic()
             if mic_stream is None:
                 mic_reason = "mic_stream_missing"
             elif not getattr(mic_stream, "active", True):
                 mic_reason = "mic_stream_inactive"
             elif (
                 self._mic_callbacks_seen > 0
-                and (time.monotonic() - self._last_mic_callback_at > self._mic_stall_timeout_sec)
+                and (mic_now - self._last_mic_callback_at > self._mic_stall_timeout_sec)
             ):
                 mic_reason = "mic_callback_stalled"
-            if mic_reason is not None:
+            if mic_reason is not None and mic_now >= self._mic_next_retry_at:
                 self._recover_mic(mic_reason)
 
     def _recover_loopback(self, reason: str) -> None:
+        t0 = time.monotonic()
         logger.warning("WASAPI loopback recovery triggered (%s); reconnecting...", reason)
         flushed_tail: np.ndarray | None = None
         with self._lock:
@@ -571,13 +587,23 @@ class MeetingAudioRecorder:
                 self._sys_segmenter = self._make_sys_segmenter(self._pause_ms)
             try:
                 self._start_loopback_locked(self._requested_loopback_index)
+                logger.info("WASAPI loopback reconnected in %.2fs", time.monotonic() - t0)
             except Exception as exc:
                 self._close_loopback_locked()
-                logger.warning("WASAPI loopback reconnect failed (will retry): %s", exc)
+                self._loopback_retry_failures += 1
+                delay = min(16.0, float(2 ** min(4, self._loopback_retry_failures - 1)))
+                self._loopback_next_retry_at = time.monotonic() + delay
+                logger.warning(
+                    "WASAPI loopback reconnect failed after %.2fs (retry in %.1fs): %s",
+                    time.monotonic() - t0,
+                    delay,
+                    exc,
+                )
         if flushed_tail is not None:
             self._emit_segment("system", flushed_tail)
 
     def _recover_mic(self, reason: str) -> None:
+        t0 = time.monotonic()
         logger.warning("Microphone stream recovery triggered (%s); reconnecting...", reason)
         with self._lock:
             if not self._recording or self._watchdog_stop.is_set():
@@ -585,10 +611,18 @@ class MeetingAudioRecorder:
             self._close_mic_locked()
             try:
                 self._open_mic_locked(self._requested_mic_index)
-                logger.info("Microphone stream reconnected")
+                logger.info("Microphone stream reconnected in %.2fs", time.monotonic() - t0)
             except Exception as exc:
                 self._close_mic_locked()
-                logger.warning("Microphone stream reconnect failed (will retry): %s", exc)
+                self._mic_retry_failures += 1
+                delay = min(16.0, float(2 ** min(4, self._mic_retry_failures - 1)))
+                self._mic_next_retry_at = time.monotonic() + delay
+                logger.warning(
+                    "Microphone stream reconnect failed after %.2fs (retry in %.1fs): %s",
+                    time.monotonic() - t0,
+                    delay,
+                    exc,
+                )
 
     def _emit_segment(self, channel: AudioChannel, seg: np.ndarray) -> None:
         if seg.size == 0:
@@ -621,7 +655,7 @@ class MeetingAudioRecorder:
         last = self._last_mic_preview_at if channel == "mic" else self._last_sys_preview_at
         if now - last < self._preview_interval_sec:
             return
-        preview = seg_engine.peek_active_audio(max_seconds=12.0, min_speech_ms=420)
+        preview = seg_engine.peek_active_audio(max_seconds=6.0, min_speech_ms=420)
         if preview is None or preview.size == 0:
             return
         if channel == "mic":
@@ -695,13 +729,11 @@ class MeetingAudioRecorder:
             self._log_callback_error("Microphone", exc)
 
     def _on_loopback_audio(self, in_data: bytes, frame_count: int, time_info, status):  # noqa: ANN001
-        import pyaudiowpatch as pyaudio
-
         if not self._recording:
-            return (None, pyaudio.paComplete)
+            return (None, self._pa_complete)
         self._last_loopback_callback_at = time.monotonic()
         if not in_data:
-            return (None, pyaudio.paContinue)
+            return (None, self._pa_continue)
 
         try:
             raw = np.frombuffer(in_data, dtype=np.float32)
@@ -725,7 +757,7 @@ class MeetingAudioRecorder:
         except Exception as exc:
             self._log_callback_error("Loopback", exc)
 
-        return (None, pyaudio.paContinue)
+        return (None, self._pa_continue)
 
     def _close_mic_locked(self) -> None:
         if self._mic_stream is not None:

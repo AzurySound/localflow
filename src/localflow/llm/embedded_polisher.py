@@ -19,6 +19,7 @@ from localflow.llm.ollama_polisher import (
     _build_transform_system_prompt,
     _normalize_vocabulary,
     build_polish_system_prompt,
+    compute_polish_max_tokens,
     format_polish_user_message,
     strip_long_dashes,
     strip_transcript_wrapper,
@@ -237,12 +238,17 @@ class EmbeddedLlamaPolisher:
             vocabulary=self.vocabulary,
             style_profile=effective_style,
             lang=self.lang,
+            text_len=len(prepared_text),
         )
         temperature = effective_style.temperature if effective_style is not None else 0.05
-        if effective_style is not None and effective_style.key == "ai_prompt" and not is_short_prompt_guard:
-            max_tokens = max(256, min(2048, len(prepared_text) * 3))
-        else:
-            max_tokens = max(256, min(2048, len(prepared_text) * 2))
+        is_ai_prompt_budget = (
+            effective_style is not None
+            and effective_style.key == "ai_prompt"
+            and not is_short_prompt_guard
+        )
+        max_tokens = compute_polish_max_tokens(
+            len(prepared_text), is_ai_prompt=is_ai_prompt_budget
+        )
 
         try:
             raw_content, finish_reason = self._chat_completion_with_meta(

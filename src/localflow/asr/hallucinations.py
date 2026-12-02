@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from collections import Counter
 import re
 
 # Inline subtitle credit patterns often emitted by Whisper on silent/breath pauses
@@ -49,6 +50,33 @@ _STANDALONE_FILLER_NOISE_RE = re.compile(
 )
 
 
+_WORD_TOKEN_RE = re.compile(r"[a-zа-яё0-9']+", re.IGNORECASE | re.UNICODE)
+
+
+def _has_repetition_loop(text: str) -> bool:
+    """Detect Whisper decoding loops where repeated 3/4-grams dominate the transcript."""
+    words = _WORD_TOKEN_RE.findall(text.lower())
+    n = len(words)
+    if n < 16:
+        return False
+
+    covered = [False] * n
+    max_3gram_count = 0
+    for k in (4, 3):
+        grams = [tuple(words[i : i + k]) for i in range(n - k + 1)]
+        counts = Counter(grams)
+        if k == 3 and counts:
+            max_3gram_count = counts.most_common(1)[0][1]
+        repeated = {g for g, c in counts.items() if c >= 3}
+        for i, gram in enumerate(grams):
+            if gram in repeated:
+                for pos in range(i, i + k):
+                    covered[pos] = True
+
+    ratio = sum(covered) / n
+    return ratio >= 0.40 or (max_3gram_count >= 5 and ratio >= 0.30)
+
+
 def clean_whisper_hallucinations(text: str) -> str:
     """Strip known Whisper subtitle hallucinations and standalone sound artifacts."""
     if not text or not text.strip():
@@ -71,6 +99,6 @@ def clean_whisper_hallucinations(text: str) -> str:
     out = re.sub(r"\s+([,.!?;:])", r"\1", out)
     out = re.sub(r"\s{2,}", " ", out).strip()
 
-    if not out or _STANDALONE_FILLER_NOISE_RE.match(out):
+    if not out or _STANDALONE_FILLER_NOISE_RE.match(out) or _has_repetition_loop(out):
         return ""
     return out
