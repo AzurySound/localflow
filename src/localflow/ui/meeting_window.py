@@ -10,7 +10,7 @@ import threading
 from typing import Callable
 
 from PySide6.QtCore import QEvent, QMimeData, QPoint, QRect, QRectF, QSize, Qt, QTimer, Signal
-from PySide6.QtGui import QColor, QFont, QFontMetrics, QGuiApplication, QPainter, QPainterPath, QTextCursor
+from PySide6.QtGui import QColor, QCursor, QFont, QFontMetrics, QGuiApplication, QPainter, QPainterPath, QTextBlockFormat, QTextCursor
 from PySide6.QtWidgets import (
     QApplication,
     QCheckBox,
@@ -29,6 +29,7 @@ from PySide6.QtWidgets import (
     QSizeGrip,
     QSizePolicy,
     QStackedWidget,
+    QTextBrowser,
     QTextEdit,
     QVBoxLayout,
     QWidget,
@@ -357,6 +358,51 @@ class _ActionItemRow(QWidget):
         super().mouseReleaseEvent(event)
 
 
+class _TranscriptBrowser(QTextBrowser):
+    """Single-document transcript view supporting fast 1000+ utterance rendering & right-click editing."""
+
+    speaker_context_requested = Signal(str, QPoint)  # speaker_key, global_pos
+    utterance_context_requested = Signal(int, str, QPoint)  # utterance_id, speaker_key, global_pos
+
+    def __init__(self, parent: QWidget | None = None) -> None:
+        super().__init__(parent)
+        self.setReadOnly(True)
+        self.setOpenLinks(False)
+        self.setOpenExternalLinks(False)
+        self.setFrameShape(QFrame.Shape.NoFrame)
+        self.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
+        self.setStyleSheet("QTextBrowser { background: transparent; border: none; }")
+        self.document().setDocumentMargin(4.0)
+        self._block_utterance_map: dict[int, tuple[int, str]] = {}
+        self.anchorClicked.connect(self._on_anchor_clicked)
+
+    def clear_utterance_map(self) -> None:
+        self._block_utterance_map.clear()
+
+    def set_block_utterance(self, block_num: int, utt_id: int, speaker_key: str) -> None:
+        self._block_utterance_map[block_num] = (utt_id, speaker_key)
+
+    def _on_anchor_clicked(self, url) -> None:  # noqa: ANN001
+        raw = url.toString()
+        if raw.startswith("spk:"):
+            self.speaker_context_requested.emit(raw[4:], QCursor.pos())
+
+    def contextMenuEvent(self, event) -> None:  # type: ignore[override]
+        anchor = self.anchorAt(event.pos())
+        if anchor.startswith("spk:"):
+            self.speaker_context_requested.emit(anchor[4:], event.globalPos())
+            event.accept()
+            return
+        block_num = self.cursorForPosition(event.pos()).blockNumber()
+        hit = self._block_utterance_map.get(block_num)
+        if hit is not None:
+            utt_id, spk_key = hit
+            self.utterance_context_requested.emit(utt_id, spk_key, event.globalPos())
+            event.accept()
+            return
+        super().contextMenuEvent(event)
+
+
 class MeetingNoteWorkspace(QWidget):
     """Shared Wispr Flow-style single-meeting note workspace used in Hub & Side Window."""
 
@@ -364,6 +410,7 @@ class MeetingNoteWorkspace(QWidget):
     stop_meeting_requested = Signal()
     resume_meeting_requested = Signal(int)  # meeting_id
     regenerate_summary_requested = Signal(int, bool)  # meeting_id, force
+    expected_speakers_changed = Signal(int)
     meeting_updated = Signal(int)  # title/thoughts/speakers/actions changed
     delete_meeting_requested = Signal(int)
 
@@ -394,6 +441,7 @@ class MeetingNoteWorkspace(QWidget):
         self._current_meeting_id: int | None = None
         self._recording_meeting_id: int | None = None
         self._is_recording = False
+        self._expected_speakers: int = 0
         self._summarizing_meeting_id: int | None = None
         self._too_short_meeting_id: int | None = None
         self._loading_ui = False
@@ -411,6 +459,7 @@ class MeetingNoteWorkspace(QWidget):
         self._dirty_while_hidden: bool = False
         self._live_speakers: dict[str, MeetingSpeaker] = {}
         self._rendered_speaker_sig: tuple[tuple[str, str], ...] = ()
+        self._last_transcript_render_sig: tuple | None = None
 
         self._thoughts_timer = QTimer(self)
         self._thoughts_timer.setSingleShot(True)
@@ -484,6 +533,7 @@ class MeetingNoteWorkspace(QWidget):
         self._refresh_workspace_icons()
         for row in self._action_container.findChildren(_ActionItemRow):
             row.set_theme(theme)
+        self._last_transcript_render_sig = None
         self._render_current_meeting(force_transcript_rebuild=True)
 
     def retranslate(self, lang: str) -> None:
@@ -507,9 +557,47 @@ class MeetingNoteWorkspace(QWidget):
         self._diar_btn.setText(tr("notetaker.diar.download", self._lang))
         self._qa_input.setPlaceholderText(tr("notetaker.qa.placeholder", self._lang))
         self._qa_missed_btn.setText(tr("notetaker.qa.what_missed", self._lang))
+        self._update_speakers_mode_btn()
         self._update_qa_scope_button()
         self._update_dock_controls()
+        self._last_transcript_render_sig = None
         self._render_current_meeting(force_transcript_rebuild=True)
+
+    def set_expected_speakers(self, count: int) -> None:
+        self._expected_speakers = max(0, int(count))
+        self._update_speakers_mode_btn()
+
+    def _speakers_mode_chip_label(self, count: int) -> str:
+        if count <= 0:
+            return tr("notetaker.speakers_chip.auto", self._lang)
+        if count == 1:
+            return tr("notetaker.speakers_chip.one", self._lang)
+        return tr("notetaker.speakers_chip.n", self._lang, n=count)
+
+    def _speakers_mode_menu_label(self, count: int) -> str:
+        if count <= 0:
+            return tr("notetaker.speakers.auto", self._lang)
+        if count == 1:
+            return tr("notetaker.speakers.one", self._lang)
+        return tr("notetaker.speakers.n", self._lang, n=count)
+
+    def _update_speakers_mode_btn(self) -> None:
+        self._speakers_mode_btn.setText(self._speakers_mode_chip_label(self._expected_speakers))
+
+    def _on_speakers_mode_clicked(self) -> None:
+        menu = QMenu(self)
+        menu.setStyleSheet(build_menu_stylesheet(self._theme))
+        actions: dict = {}
+        for cnt in (0, 1, 2, 3, 4, 5):
+            act = menu.addAction(self._speakers_mode_menu_label(cnt))
+            act.setCheckable(True)
+            act.setChecked(cnt == self._expected_speakers)
+            actions[act] = cnt
+        chosen = menu.exec(self.cursor().pos())
+        if chosen in actions:
+            val = actions[chosen]
+            self.set_expected_speakers(val)
+            self.expected_speakers_changed.emit(val)
 
     def set_meeting(self, meeting_id: int | None, *, select_tab: int | None = None) -> None:
         if self._current_meeting_id != meeting_id:
@@ -520,12 +608,13 @@ class MeetingNoteWorkspace(QWidget):
             self._dirty_while_hidden = False
             self._live_speakers.clear()
             self._rendered_speaker_sig = ()
+            self._last_transcript_render_sig = None
             self._qa_card.setVisible(False)
             self._stick_to_bottom = True
         self._current_meeting_id = meeting_id
         if select_tab is not None:
             self._set_active_tab(select_tab)
-        self._render_current_meeting(force_transcript_rebuild=True)
+        self._render_current_meeting(force_transcript_rebuild=(self._last_transcript_render_sig is None))
 
     def set_recording_state(self, active: bool, meeting_id: int | None = None) -> None:
         was_recording = self._is_recording
@@ -555,6 +644,7 @@ class MeetingNoteWorkspace(QWidget):
         is_rec_this = active and self._current_meeting_id == self._recording_meeting_id
         self._live_wave.set_active(is_rec_this and self.isVisible())
         self._update_dock_controls()
+        self._last_transcript_render_sig = None
         self._render_current_meeting(force_transcript_rebuild=True)
 
     def set_summary_step(self, meeting_id: int, stage: str, step: int, total: int) -> None:
@@ -581,7 +671,7 @@ class MeetingNoteWorkspace(QWidget):
         self._too_short_meeting_id = meeting_id if too_short else None
         if self._current_meeting_id == meeting_id:
             self._progress_card.set_active(False)
-            self._render_current_meeting(force_transcript_rebuild=True)
+            self._render_current_meeting(force_transcript_rebuild=False)
             if error:
                 self._summary_view.setVisible(True)
                 self._summary_view.setPlainText(f"{tr('notetaker.summary_error', self._lang)}: {error}")
@@ -639,8 +729,12 @@ class MeetingNoteWorkspace(QWidget):
         self._date_chip.setObjectName("WisprMetaChip")
         self._mode_chip = QLabel("Mic + System")
         self._mode_chip.setObjectName("WisprMetaChip")
+        self._speakers_mode_btn = QPushButton()
+        self._speakers_mode_btn.setObjectName("WisprMetaChip")
+        self._speakers_mode_btn.setCursor(Qt.CursorShape.PointingHandCursor)
         meta_row.addWidget(self._date_chip)
         meta_row.addWidget(self._mode_chip)
+        meta_row.addWidget(self._speakers_mode_btn)
         meta_row.addStretch(1)
 
         self._meters_widget = QWidget()
@@ -793,39 +887,20 @@ class MeetingNoteWorkspace(QWidget):
         tr_card_lay.addWidget(self._live_banner_row)
         tr_lay.addWidget(self._tr_card)
 
-        # Scrollable live bubbles / editorial transcript container
-        self._tr_scroll = QScrollArea()
-        self._tr_scroll.setWidgetResizable(True)
-        self._tr_scroll.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
-        self._tr_scroll.setFrameShape(QFrame.Shape.NoFrame)
-        self._tr_scroll.setStyleSheet("QScrollArea { background: transparent; border: none; }")
-        self._tr_scroll_body = QWidget()
-        self._tr_scroll_body.setStyleSheet("background: transparent;")
-        self._tr_body_lay = QVBoxLayout(self._tr_scroll_body)
-        self._tr_body_lay.setContentsMargins(2, 2, 6, 8)
-        self._tr_body_lay.setSpacing(6)
-        self._tr_body_lay.setAlignment(Qt.AlignmentFlag.AlignTop)
-
-        self._committed_container = QWidget()
-        self._committed_container.setStyleSheet("background: transparent;")
-        self._committed_lay = QVBoxLayout(self._committed_container)
-        self._committed_lay.setContentsMargins(0, 0, 0, 0)
-        self._committed_lay.setSpacing(6)
-        self._committed_lay.setAlignment(Qt.AlignmentFlag.AlignTop)
+        # Fast single-document transcript viewer + transient live interim bubbles container
+        self._tr_view = _TranscriptBrowser()
+        self._tr_view.viewport().installEventFilter(self)
+        self._tr_view.verticalScrollBar().valueChanged.connect(self._on_transcript_scrolled)
+        tr_lay.addWidget(self._tr_view, 1)
 
         self._interim_container = QWidget()
         self._interim_container.setStyleSheet("background: transparent;")
         self._interim_lay = QVBoxLayout(self._interim_container)
-        self._interim_lay.setContentsMargins(0, 4, 0, 0)
+        self._interim_lay.setContentsMargins(4, 2, 4, 4)
         self._interim_lay.setSpacing(6)
         self._interim_lay.setAlignment(Qt.AlignmentFlag.AlignTop)
-
-        self._tr_body_lay.addWidget(self._committed_container)
-        self._tr_body_lay.addWidget(self._interim_container)
-        self._tr_scroll.setWidget(self._tr_scroll_body)
-        self._tr_scroll.viewport().installEventFilter(self)
-        self._tr_scroll.verticalScrollBar().valueChanged.connect(self._on_transcript_scrolled)
-        tr_lay.addWidget(self._tr_scroll, 1)
+        self._interim_container.setVisible(False)
+        tr_lay.addWidget(self._interim_container, 0)
         self._tabs.addWidget(tr_page)
 
         # Page 2: Summary
@@ -997,12 +1072,15 @@ class MeetingNoteWorkspace(QWidget):
         self._generate_summary_btn.clicked.connect(self._on_regen_clicked)
         self._force_sum_btn.clicked.connect(self._on_force_summarize_clicked)
         self._dock_state_btn.clicked.connect(self._on_dock_state_clicked)
+        self._speakers_mode_btn.clicked.connect(self._on_speakers_mode_clicked)
         self._qa_scope_btn.clicked.connect(self._toggle_qa_scope)
         self._qa_input.returnPressed.connect(self._on_ask_ai_submit)
         self._qa_missed_btn.clicked.connect(self._on_what_missed_clicked)
         self._qa_close_btn.clicked.connect(lambda: self._qa_card.setVisible(False))
         self._diar_btn.clicked.connect(self._on_download_diarization)
 
+        self._tr_view.speaker_context_requested.connect(self._on_transcript_speaker_context_menu)
+        self._tr_view.utterance_context_requested.connect(self._on_utterance_context_menu)
         self._utterance_signal.connect(self._handle_utterance_ui)
         self._interim_signal.connect(self._handle_interim_ui)
         self._speakers_updated_signal.connect(self._handle_speakers_updated_ui)
@@ -1033,13 +1111,17 @@ class MeetingNoteWorkspace(QWidget):
                 border: none;
                 padding: 2px 0;
             }}
-            QLabel#WisprMetaChip {{
+            QLabel#WisprMetaChip, QPushButton#WisprMetaChip {{
                 background-color: {chip_bg};
                 border: 1px solid {chip_border};
                 border-radius: 6px;
                 padding: 2px 8px;
                 font-size: 11px;
                 color: {muted};
+            }}
+            QPushButton#WisprMetaChip:hover {{
+                background-color: {hover_bg};
+                color: {text};
             }}
             QFrame#WisprSubtleCard, QFrame#SummaryProgressCard {{
                 background-color: {card_bg};
@@ -1258,8 +1340,11 @@ class MeetingNoteWorkspace(QWidget):
                 self._progress_card.set_active(False)
                 self._clear_speakers_bar()
                 self._clear_action_items()
-                self._clear_layout(self._committed_lay)
+                self._tr_view.clear()
+                self._tr_view.clear_utterance_map()
+                self._last_transcript_render_sig = None
                 self._clear_layout(self._interim_lay)
+                self._interim_container.setVisible(False)
                 return
 
             self._title_edit.setText(meeting.title)
@@ -1351,6 +1436,17 @@ class MeetingNoteWorkspace(QWidget):
             more_btn.clicked.connect(self._on_speakers_menu_clicked)
             self._speakers_lay.insertWidget(self._speakers_lay.count() - 1, more_btn)
 
+    def _prompt_speaker_name(self, initial: str = "") -> str | None:
+        dlg = QInputDialog(self)
+        dlg.setWindowTitle(tr("notetaker.speaker.rename", self._lang))
+        dlg.setLabelText(tr("notetaker.speaker.rename_prompt", self._lang))
+        dlg.setTextValue(initial)
+        dlg.setStyleSheet(build_dialog_stylesheet(self._theme))
+        apply_windows_titlebar_theme(dlg, self._theme)
+        ok = dlg.exec() == int(QInputDialog.DialogCode.Accepted)
+        new_name = dlg.textValue().strip()
+        return new_name if (ok and new_name) else None
+
     def _on_speaker_chip_clicked(
         self,
         speaker: MeetingSpeaker,
@@ -1377,17 +1473,10 @@ class MeetingNoteWorkspace(QWidget):
         if chosen is None:
             return
         if chosen == rename_act:
-            dlg = QInputDialog(self)
-            dlg.setWindowTitle(tr("notetaker.speaker.rename", self._lang))
-            dlg.setLabelText(tr("notetaker.speaker.rename_prompt", self._lang))
-            dlg.setTextValue(speaker.display_name)
-            dlg.setStyleSheet(build_dialog_stylesheet(self._theme))
-            apply_windows_titlebar_theme(dlg, self._theme)
-            ok = dlg.exec() == int(QInputDialog.DialogCode.Accepted)
-            new_name = dlg.textValue()
-            if ok and new_name.strip():
+            new_name = self._prompt_speaker_name(speaker.display_name)
+            if new_name:
                 self._apply_speaker_change(
-                    lambda mid: self._storage.rename_speaker(mid, speaker.speaker_key, new_name.strip())
+                    lambda mid: self._storage.rename_speaker(mid, speaker.speaker_key, new_name)
                 )
         elif chosen in merge_actions:
             target = merge_actions[chosen]
@@ -1399,10 +1488,11 @@ class MeetingNoteWorkspace(QWidget):
         mid = self._current_meeting_id
         if mid is None:
             return
-        sb = self._tr_scroll.verticalScrollBar()
+        sb = self._tr_view.verticalScrollBar()
         saved_val = sb.value()
         was_stick = self._stick_to_bottom
         mutator(mid)
+        self._last_transcript_render_sig = None
         self._render_speakers_bar()
         self._render_transcript(force_rebuild=True)
         if not was_stick:
@@ -1410,7 +1500,7 @@ class MeetingNoteWorkspace(QWidget):
         self.meeting_updated.emit(mid)
 
     def _restore_transcript_scroll(self, val: int) -> None:
-        sb = self._tr_scroll.verticalScrollBar()
+        sb = self._tr_view.verticalScrollBar()
         self._programmatic_scroll = True
         try:
             sb.setValue(min(val, sb.maximum()))
@@ -1425,6 +1515,70 @@ class MeetingNoteWorkspace(QWidget):
         if spk is None:
             return
         self._on_speaker_chip_clicked(spk, global_pos=global_pos)
+
+    def _on_utterance_context_menu(self, utt_id: int, spk_key: str, global_pos: QPoint) -> None:
+        mid = self._current_meeting_id
+        if mid is None:
+            return
+        speakers = self._storage.get_speakers(mid)
+        menu = QMenu(self)
+        menu.setStyleSheet(build_menu_stylesheet(self._theme))
+
+        copy_act = None
+        if self._tr_view.textCursor().hasSelection():
+            copy_act = menu.addAction(tr("notetaker.btn.copy", self._lang))
+
+        change_menu = menu.addMenu(tr("notetaker.utterance.change_speaker", self._lang))
+        spk_actions: dict = {}
+        for s in speakers:
+            act = change_menu.addAction(s.display_name)
+            act.setCheckable(True)
+            act.setChecked(s.speaker_key == spk_key)
+            spk_actions[act] = s
+        change_menu.addSeparator()
+        new_spk_act = change_menu.addAction(tr("notetaker.utterance.new_speaker", self._lang))
+
+        menu.addSeparator()
+        rename_act = menu.addAction(tr("notetaker.speaker.rename", self._lang))
+
+        chosen = menu.exec(global_pos)
+        if chosen is None:
+            return
+        if copy_act is not None and chosen == copy_act:
+            self._tr_view.copy()
+            return
+        if chosen in spk_actions:
+            target = spk_actions[chosen]
+            if target.speaker_key != spk_key:
+                self._apply_speaker_change(
+                    lambda _m: self._storage.update_utterance_speaker(utt_id, target.speaker_key)
+                )
+        elif chosen == new_spk_act:
+            new_name = self._prompt_speaker_name("")
+            if new_name:
+                existing_keys = {s.speaker_key for s in speakers}
+                n = 1
+                while f"spk_{n}" in existing_keys:
+                    n += 1
+                new_key = f"spk_{n}"
+                self._storage.ensure_speaker(
+                    mid,
+                    new_key,
+                    display_name=new_name,
+                    color_idx=n,
+                    is_self=False,
+                )
+                self._apply_speaker_change(
+                    lambda _m: self._storage.update_utterance_speaker(utt_id, new_key)
+                )
+        elif chosen == rename_act:
+            cur_spk = next((s for s in speakers if s.speaker_key == spk_key), None)
+            if cur_spk is not None:
+                new_name = self._prompt_speaker_name(cur_spk.display_name)
+                if new_name:
+                    self._apply_speaker_change(
+                        lambda m_id: self._storage.rename_speaker(m_id, cur_spk.speaker_key, new_name)
+                    )
 
     def _on_speakers_menu_clicked(self) -> None:
         if self._current_meeting_id is None:
@@ -1531,8 +1685,11 @@ class MeetingNoteWorkspace(QWidget):
     def _render_transcript(self, *, force_rebuild: bool = False) -> None:
         mid = self._current_meeting_id
         if mid is None:
-            self._clear_layout(self._committed_lay)
+            self._tr_view.clear()
+            self._tr_view.clear_utterance_map()
+            self._last_transcript_render_sig = None
             self._clear_layout(self._interim_lay)
+            self._interim_container.setVisible(False)
             return
 
         meeting = self._storage.get_meeting(mid)
@@ -1564,7 +1721,7 @@ class MeetingNoteWorkspace(QWidget):
             or flt in (speakers[u.speaker_key].display_name.lower() if u.speaker_key in speakers else u.speaker_key.lower())
         ]
 
-        # Incremental append during live recording when only 1 new utterance arrived
+        # Incremental append during live recording when new utterance(s) arrived
         if (
             is_live
             and not force_rebuild
@@ -1573,17 +1730,40 @@ class MeetingNoteWorkspace(QWidget):
             and len(filtered) >= self._rendered_live_count
         ):
             for u in filtered[self._rendered_live_count :]:
-                self._append_live_utterance_widget(u, speakers)
+                self._append_live_utterance_to_browser(u, speakers)
             self._rendered_live_count = len(filtered)
             self._render_interim_bubbles(speakers)
+            self._last_transcript_render_sig = (
+                mid,
+                is_live,
+                flt,
+                self._theme,
+                self._lang,
+                len(filtered),
+                filtered[-1].id if filtered else 0,
+                self._rendered_speaker_sig,
+            )
             self._scroll_transcript_to_bottom()
             return
 
-        self._clear_layout(self._committed_lay)
+        render_sig = (
+            mid,
+            is_live,
+            flt,
+            self._theme,
+            self._lang,
+            len(filtered),
+            filtered[-1].id if filtered else 0,
+            self._rendered_speaker_sig,
+        )
+        if not force_rebuild and render_sig == self._last_transcript_render_sig:
+            if is_live:
+                self._render_interim_bubbles(speakers)
+            return
+
         self._last_live_speaker_key = None
         if is_live:
-            for u in filtered:
-                self._append_live_utterance_widget(u, speakers)
+            self._render_full_transcript_to_browser(filtered, speakers, is_live=True, search_filter=flt)
             self._rendered_live_meeting_id = mid
             self._rendered_live_count = len(filtered)
             self._render_interim_bubbles(speakers)
@@ -1592,24 +1772,23 @@ class MeetingNoteWorkspace(QWidget):
             self._rendered_live_meeting_id = None
             self._rendered_live_count = 0
             self._clear_layout(self._interim_lay)
-            self._render_editorial_paragraphs(filtered, speakers, search_filter=flt)
+            self._interim_container.setVisible(False)
+            self._render_full_transcript_to_browser(filtered, speakers, is_live=False, search_filter=flt)
+        self._last_transcript_render_sig = render_sig
 
     def _bubble_max_width(self) -> int:
-        vp_w = self._tr_scroll.viewport().width()
+        vp_w = self._tr_view.viewport().width()
         if vp_w > 120:
             return max(220, vp_w - 32)
         return 390
 
     def _sync_bubble_widths(self) -> None:
         max_w = self._bubble_max_width()
-        for b in self._committed_container.findChildren(_SpeechBubble):
-            b.sync_max_width(max_w)
         for b in self._interim_container.findChildren(_SpeechBubble):
             b.sync_max_width(max_w)
-        self._tr_scroll_body.updateGeometry()
 
     def eventFilter(self, watched, event) -> bool:  # type: ignore[override]
-        if watched is self._tr_scroll.viewport() and event.type() == QEvent.Type.Resize:
+        if watched is self._tr_view.viewport() and event.type() == QEvent.Type.Resize:
             self._resize_sync_timer.start()
         return super().eventFilter(watched, event)
 
@@ -1622,6 +1801,7 @@ class MeetingNoteWorkspace(QWidget):
         super().showEvent(event)
         if self._dirty_while_hidden:
             self._dirty_while_hidden = False
+            self._last_transcript_render_sig = None
             self._render_current_meeting(force_transcript_rebuild=True)
         is_rec_this = self._is_recording and self._current_meeting_id == self._recording_meeting_id
         self._live_wave.set_active(is_rec_this)
@@ -1662,34 +1842,159 @@ class MeetingNoteWorkspace(QWidget):
         )
         return hdr
 
-    def _append_live_utterance_widget(
+    def _format_speaker_header_html(
+        self,
+        speaker_key: str,
+        display_name: str,
+        color: str,
+        *,
+        timestamp_text: str = "",
+        margin_top: int = 10,
+    ) -> str:
+        esc_key = html.escape(speaker_key, quote=True)
+        esc_name = html.escape(display_name)
+        ts_html = ""
+        if timestamp_text:
+            ts_color = "#9ca3af" if self._theme == "light" else "#6e6e78"
+            ts_html = (
+                f" <span style='color:{ts_color};font-size:11px;'>"
+                f"{html.escape(timestamp_text)}</span>"
+            )
+        return (
+            f"<p style='margin-top:{margin_top}px;margin-bottom:2px;font-size:13px;'>"
+            f"<a href='spk:{esc_key}' style='color:{color};font-weight:600;text-decoration:none;'>"
+            f"{esc_name}</a>{ts_html}</p>"
+        )
+
+    @staticmethod
+    def _format_utterance_inner_html(text: str, *, search_filter: str = "") -> str:
+        single_line = " ".join(text.splitlines())
+        escaped = html.escape(single_line)
+        if search_filter:
+            pat = re.compile(re.escape(html.escape(search_filter)), re.IGNORECASE)
+            escaped = pat.sub(
+                lambda m: f"<span style='background-color:#facc15;color:#111113;'>{m.group(0)}</span>",
+                escaped,
+            )
+        return escaped
+
+    def _render_full_transcript_to_browser(
+        self,
+        utterances: list[MeetingUtterance],
+        speakers: dict[str, MeetingSpeaker],
+        *,
+        is_live: bool,
+        search_filter: str = "",
+    ) -> None:
+        self._tr_view.clear_utterance_map()
+        if not utterances:
+            if is_live:
+                self._tr_view.clear()
+            else:
+                muted = "#6b7280" if self._theme == "light" else "#8e8e98"
+                self._tr_view.setHtml(f"<p style='color:{muted};font-size:13px;'>...</p>")
+            self._last_live_speaker_key = None
+            return
+
+        colors = _SPEAKER_COLORS_LIGHT if self._theme == "light" else _SPEAKER_COLORS_DARK
+        body_color = "#1f2937" if self._theme == "light" else "#e4e4e7"
+
+        parts: list[str] = []
+        block_map: list[tuple[int, int, str]] = []
+        block_idx = 0
+        prev_spk: str | None = None
+
+        for u in utterances:
+            spk = speakers.get(u.speaker_key)
+            spk_name = spk.display_name if spk is not None else u.speaker_key
+            is_self = spk.is_self if spk is not None else (u.speaker_key == "you")
+            color = colors[(spk.color_idx if spk is not None else 1) % len(colors)]
+
+            if u.speaker_key != prev_spk:
+                ts = "" if is_live else format_timestamp(u.start_sec)
+                parts.append(
+                    self._format_speaker_header_html(
+                        u.speaker_key,
+                        spk_name,
+                        color,
+                        timestamp_text=ts,
+                        margin_top=(6 if is_live else 10),
+                    )
+                )
+                block_idx += 1
+                prev_spk = u.speaker_key
+
+            inner = self._format_utterance_inner_html(u.text, search_filter=search_filter)
+            if is_live:
+                _, fg = _bubble_colors(is_self=is_self, is_interim=False, theme=self._theme)
+                parts.append(f"<p style='margin-top:2px;margin-bottom:5px;color:{fg};font-size:13px;'>{inner}</p>")
+            else:
+                parts.append(
+                    f"<p style='margin-top:0px;margin-bottom:6px;color:{body_color};"
+                    f"font-size:13.5px;line-height:1.45;'>{inner}</p>"
+                )
+            block_map.append((block_idx, u.id, u.speaker_key))
+            block_idx += 1
+
+        self._tr_view.setHtml("".join(parts))
+        for b_idx, uid, skey in block_map:
+            self._tr_view.set_block_utterance(b_idx, uid, skey)
+        self._last_live_speaker_key = prev_spk
+
+    def _append_live_utterance_to_browser(
         self,
         utt: MeetingUtterance,
         speakers: dict[str, MeetingSpeaker],
     ) -> None:
         spk = speakers.get(utt.speaker_key)
         spk_name = spk.display_name if spk is not None else utt.speaker_key
-        is_self = (spk.is_self if spk is not None else utt.speaker_key == "you")
+        is_self = spk.is_self if spk is not None else (utt.speaker_key == "you")
         colors = _SPEAKER_COLORS_LIGHT if self._theme == "light" else _SPEAKER_COLORS_DARK
         color = colors[(spk.color_idx if spk is not None else 1) % len(colors)]
+        _, fg = _bubble_colors(is_self=is_self, is_interim=False, theme=self._theme)
 
-        if utt.speaker_key != self._last_live_speaker_key:
-            hdr = self._make_speaker_header_label(utt.speaker_key, spk_name, color, margin_top=6)
-            self._committed_lay.addWidget(hdr)
-            self._last_live_speaker_key = utt.speaker_key
+        need_hdr = utt.speaker_key != self._last_live_speaker_key
+        utt_inner = self._format_utterance_inner_html(utt.text)
+        doc = self._tr_view.document()
 
-        bubble = _SpeechBubble(
-            utt.text,
-            is_self=is_self,
-            is_interim=False,
-            theme=self._theme,
-            max_width=self._bubble_max_width(),
-        )
-        self._committed_lay.addWidget(bubble)
+        if doc.isEmpty():
+            hdr_html = (
+                self._format_speaker_header_html(
+                    utt.speaker_key, spk_name, color, timestamp_text="", margin_top=6
+                )
+                if need_hdr
+                else ""
+            )
+            self._tr_view.setHtml(
+                hdr_html + f"<p style='margin-top:2px;margin-bottom:5px;color:{fg};font-size:13px;'>{utt_inner}</p>"
+            )
+            self._tr_view.set_block_utterance(1 if need_hdr else 0, utt.id, utt.speaker_key)
+        else:
+            cursor = QTextCursor(doc)
+            cursor.movePosition(QTextCursor.MoveOperation.End)
+            if need_hdr:
+                hdr_fmt = QTextBlockFormat()
+                hdr_fmt.setTopMargin(6.0)
+                hdr_fmt.setBottomMargin(2.0)
+                cursor.insertBlock(hdr_fmt)
+                esc_key = html.escape(utt.speaker_key, quote=True)
+                cursor.insertHtml(
+                    f"<a href='spk:{esc_key}' style='color:{color};font-weight:600;"
+                    f"text-decoration:none;font-size:13px;'>{html.escape(spk_name)}</a>"
+                )
+            utt_fmt = QTextBlockFormat()
+            utt_fmt.setTopMargin(2.0)
+            utt_fmt.setBottomMargin(5.0)
+            cursor.insertBlock(utt_fmt)
+            cursor.insertHtml(f"<span style='color:{fg};font-size:13px;'>{utt_inner}</span>")
+            self._tr_view.set_block_utterance(cursor.block().blockNumber(), utt.id, utt.speaker_key)
+
+        self._last_live_speaker_key = utt.speaker_key
 
     def _render_interim_bubbles(self, speakers: dict[str, MeetingSpeaker]) -> None:
         self._clear_layout(self._interim_lay)
         if not self._is_recording or self._current_meeting_id != self._recording_meeting_id:
+            self._interim_container.setVisible(False)
             return
         colors = _SPEAKER_COLORS_LIGHT if self._theme == "light" else _SPEAKER_COLORS_DARK
         for _ch, (spk_key, text) in self._interim_texts.items():
@@ -1710,55 +2015,12 @@ class MeetingNoteWorkspace(QWidget):
                 max_width=self._bubble_max_width(),
             )
             self._interim_lay.addWidget(bubble)
-
-    def _render_editorial_paragraphs(
-        self,
-        utterances: list[MeetingUtterance],
-        speakers: dict[str, MeetingSpeaker],
-        *,
-        search_filter: str = "",
-    ) -> None:
-        if not utterances:
-            muted = "#6b7280" if self._theme == "light" else "#8e8e98"
-            empty = QLabel("...")
-            empty.setStyleSheet(f"color: {muted}; font-size: 13px;")
-            self._committed_lay.addWidget(empty)
-            return
-
-        colors = _SPEAKER_COLORS_LIGHT if self._theme == "light" else _SPEAKER_COLORS_DARK
-        body_color = "#1f2937" if self._theme == "light" else "#e4e4e7"
-
-        prev_spk: str | None = None
-        for u in utterances:
-            spk = speakers.get(u.speaker_key)
-            spk_name = spk.display_name if spk is not None else u.speaker_key
-            color = colors[(spk.color_idx if spk is not None else 1) % len(colors)]
-            if u.speaker_key != prev_spk:
-                ts = format_timestamp(u.start_sec)
-                hdr = self._make_speaker_header_label(
-                    u.speaker_key, spk_name, color, timestamp_text=ts
-                )
-                self._committed_lay.addWidget(hdr)
-                prev_spk = u.speaker_key
-
-            escaped_txt = html.escape(u.text)
-            if search_filter:
-                pat = re.compile(re.escape(html.escape(search_filter)), re.IGNORECASE)
-                escaped_txt = pat.sub(
-                    lambda m: f"<span style='background-color:#facc15;color:#111113;'>{m.group(0)}</span>",
-                    escaped_txt,
-                )
-            p = QLabel(escaped_txt)
-            p.setTextFormat(Qt.TextFormat.RichText)
-            p.setWordWrap(True)
-            p.setTextInteractionFlags(Qt.TextInteractionFlag.TextSelectableByMouse)
-            p.setStyleSheet(f"QLabel {{ color: {body_color}; font-size: 13.5px; line-height: 1.45; margin-bottom: 4px; }}")
-            self._committed_lay.addWidget(p)
+        self._interim_container.setVisible(self._interim_lay.count() > 0)
 
     def _on_transcript_scrolled(self, value: int) -> None:
         if self._programmatic_scroll:
             return
-        sb = self._tr_scroll.verticalScrollBar()
+        sb = self._tr_view.verticalScrollBar()
         self._stick_to_bottom = (sb.maximum() - value) <= 80
 
     def _scroll_transcript_to_bottom(self, *, force: bool = False) -> None:
@@ -1770,7 +2032,7 @@ class MeetingNoteWorkspace(QWidget):
     def _apply_scroll_to_bottom(self) -> None:
         if not self._stick_to_bottom:
             return
-        sb = self._tr_scroll.verticalScrollBar()
+        sb = self._tr_view.verticalScrollBar()
         self._programmatic_scroll = True
         try:
             sb.setValue(sb.maximum())
@@ -1799,9 +2061,19 @@ class MeetingNoteWorkspace(QWidget):
         ):
             if isinstance(spk, MeetingSpeaker) and (spk.speaker_key, spk.display_name) not in self._rendered_speaker_sig:
                 self._render_speakers_bar()
-            self._append_live_utterance_widget(utt, self._live_speakers)
+            self._append_live_utterance_to_browser(utt, self._live_speakers)
             self._rendered_live_count += 1
             self._render_interim_bubbles(self._live_speakers)
+            self._last_transcript_render_sig = (
+                meeting_id,
+                True,
+                "",
+                self._theme,
+                self._lang,
+                self._rendered_live_count,
+                utt.id,
+                self._rendered_speaker_sig,
+            )
             self._scroll_transcript_to_bottom()
             return
 

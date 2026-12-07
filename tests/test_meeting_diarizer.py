@@ -828,5 +828,102 @@ def test_meeting_session_preview_skips_backlog_and_uses_beam_size_1(tmp_path: Pa
     assert previews and previews[0][3] == "live preview words"
 
 
+def test_refine_speaker_clusters_caps_max_speakers() -> None:
+    rng = np.random.default_rng(7)
+    centers = [l2_normalize(rng.standard_normal(256).astype(np.float32)) for _ in range(5)]
+    items = [
+        (i + 1, l2_normalize(centers[i % 5] + 0.03 * rng.standard_normal(256).astype(np.float32)))
+        for i in range(15)
+    ]
+
+    remap_1 = refine_speaker_clusters(items, max_speakers=1)
+    assert set(remap_1.values()) == {"spk_1"}
+
+    remap_2 = refine_speaker_clusters(items, max_speakers=2)
+    assert len(set(remap_2.values())) == 2
+    assert set(remap_2.values()) <= {"spk_1", "spk_2"}
+
+
+def test_meeting_session_deterministic_speaker_counts(tmp_path: Path) -> None:
+    from localflow.asr.whisper_engine import TranscriptSegment
+    from localflow.audio.loopback_recorder import AudioSegment
+    from localflow.notetaker.session import MeetingSession
+    from localflow.notetaker.storage import MeetingStorage
+
+    rng = np.random.default_rng(99)
+    storage = MeetingStorage(db_path=tmp_path / "sess_det.db")
+
+    class _CountingEmbedder:
+        is_available = True
+
+        def __init__(self) -> None:
+            self.calls = 0
+
+        def embed(self, audio: np.ndarray, *, sample_rate: int = 16000) -> np.ndarray:
+            self.calls += 1
+            return l2_normalize(rng.standard_normal(256).astype(np.float32))
+
+    class _FakeASR:
+        def transcribe_segments(self, audio, *, initial_prompt=None, language=None):
+            return [TranscriptSegment(start=0.0, end=3.0, text="Hello from speaker")]
+
+    # Mode 1: expected_remote_speakers=1 in dual mode skips embedder and always assigns spk_1
+    emb1 = _CountingEmbedder()
+    sess1 = MeetingSession(
+        storage=storage,
+        whisper_engine=_FakeASR(),  # type: ignore[arg-type]
+        embedder=emb1,  # type: ignore[arg-type]
+        expected_remote_speakers=1,
+    )
+    m1 = storage.create_meeting(title="1-on-1", audio_mode="dual")
+    sess1._meeting = m1
+    for idx in range(4):
+        sess1._process_segment(
+            AudioSegment(
+                channel="system",
+                audio=np.ones(16000 * 3, dtype=np.float32) * 0.04,
+                start_sec=idx * 4.0,
+                end_sec=idx * 4.0 + 3.0,
+                rms=0.04,
+            )
+        )
+    assert emb1.calls == 0
+    assert {u.speaker_key for u in storage.get_utterances(m1.id)} == {"spk_1"}
+
+    # Mode 2: expected_remote_speakers=2 caps remote speakers to at most 2
+    emb2 = _CountingEmbedder()
+    sess2 = MeetingSession(
+        storage=storage,
+        whisper_engine=_FakeASR(),  # type: ignore[arg-type]
+        embedder=emb2,  # type: ignore[arg-type]
+        expected_remote_speakers=2,
+    )
+    m2 = storage.create_meeting(title="Tri-call", audio_mode="dual")
+    sess2._meeting = m2
+    assert sess2._effective_max_speakers("dual") == 2
+    assert sess2._effective_max_speakers("mic_only") == 3
+    sess2.set_expected_remote_speakers(2)
+    assert sess2._tracker.max_speakers == 2
+
+    # Feed 6 orthogonal segments that would otherwise create >2 speakers
+    ortho_vecs = [np.zeros(256, dtype=np.float32) for _ in range(6)]
+    for i, v in enumerate(ortho_vecs):
+        v[i] = 1.0
+    vec_iter = iter(ortho_vecs)
+    emb2.embed = lambda audio, sample_rate=16000: next(vec_iter)  # type: ignore[method-assign]
+    for idx in range(6):
+        sess2._process_segment(
+            AudioSegment(
+                channel="system",
+                audio=np.ones(16000 * 3, dtype=np.float32) * 0.04,
+                start_sec=idx * 4.0,
+                end_sec=idx * 4.0 + 3.0,
+                rms=0.04,
+            )
+        )
+    assert len({u.speaker_key for u in storage.get_utterances(m2.id)}) <= 2
+
+
+
 
 

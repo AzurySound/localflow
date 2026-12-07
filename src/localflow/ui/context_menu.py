@@ -65,12 +65,23 @@ class QuickMenuCallbacks:
     on_paste_last_dictation: Callable[[], None] | None = None
 
 
+def _bind_check_icon(act: QAction, icon_color: str) -> None:
+    """Keep a crisp vector check/blank icon synced with `act.isChecked()` for pill menus."""
+    act.setIcon(render_icon("check" if act.isChecked() else "none", icon_color, 16))
+    act.toggled.connect(
+        lambda checked, a=act, col=icon_color: a.setIcon(
+            render_icon("check" if checked else "none", col, 16)
+        )
+    )
+
+
 def populate_microphone_menu(
     menu: QMenu,
     selected_index: int | None,
     on_select: Callable[[int | None], None],
     devices: list[AudioDeviceInfo] | None = None,
     lang: str | None = None,
+    icon_color: str | None = None,
 ) -> QActionGroup:
     """Populate a microphone selection QMenu with checkable input devices."""
     menu.clear()
@@ -81,6 +92,8 @@ def populate_microphone_menu(
     default_act.setCheckable(True)
     default_act.setChecked(selected_index is None)
     default_act.setData(None)
+    if icon_color is not None:
+        _bind_check_icon(default_act, icon_color)
     default_act.triggered.connect(lambda checked: checked and on_select(None))
     group.addAction(default_act)
     menu.addAction(default_act)
@@ -99,6 +112,8 @@ def populate_microphone_menu(
             act.setCheckable(True)
             act.setChecked(selected_index == dev.index)
             act.setData(dev.index)
+            if icon_color is not None:
+                _bind_check_icon(act, icon_color)
             act.triggered.connect(lambda checked, idx=dev.index: checked and on_select(idx))
             group.addAction(act)
             menu.addAction(act)
@@ -282,6 +297,7 @@ def build_pill_menu(
         callbacks.on_select_mic,
         devices=devices,
         lang=lang,
+        icon_color=icon_color,
     )
     menu.addMenu(mic_menu)
 
@@ -294,15 +310,16 @@ def build_pill_menu(
         act = QAction(label, profile_menu)
         act.setCheckable(True)
         act.setChecked(key == state.profile)
+        _bind_check_icon(act, icon_color)
         act.triggered.connect(lambda checked, k=key: checked and callbacks.on_select_profile(k))
         profile_group.addAction(act)
         profile_menu.addAction(act)
     menu.addMenu(profile_menu)
 
-    cleanup_icon = render_icon("check" if state.llm_enabled else "none", icon_color, 16)
-    cleanup_act = QAction(cleanup_icon, tr("menu.text_cleanup", lang), menu)
+    cleanup_act = QAction(tr("menu.text_cleanup", lang), menu)
     cleanup_act.setCheckable(True)
     cleanup_act.setChecked(state.llm_enabled)
+    _bind_check_icon(cleanup_act, icon_color)
     cleanup_act.toggled.connect(callbacks.on_toggle_llm)
     menu.addAction(cleanup_act)
 

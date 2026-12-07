@@ -63,9 +63,9 @@ def test_notetaker_page_tabs_actions_theme_and_i18n(qtbot, tmp_path: Path) -> No
 
     # Transcript renders clean editorial paragraphs when stopped
     ws._set_active_tab(1)
-    labels_txt = " ".join(lbl.text() for lbl in ws._committed_container.findChildren(QLabel))
-    assert "Hello team" in labels_txt
-    assert "Hi everyone" in labels_txt
+    tr_txt = ws._tr_view.toPlainText()
+    assert "Hello team" in tr_txt
+    assert "Hi everyone" in tr_txt
 
     # My thoughts tab
     ws._set_active_tab(0)
@@ -114,7 +114,7 @@ def test_meeting_side_window_live_bubbles_progress_and_close(qtbot, tmp_path: Pa
     utt2 = storage.add_utterance(m.id, speaker_key="you", channel="mic", start_sec=2.5, end_sec=4.0, text="Second line")
     ws._handle_interim_ui(m.id, "mic", "you", "")
     ws._handle_utterance_ui(m.id, utt2, spk_you)
-    committed_txt = " ".join(lbl.text() for lbl in ws._committed_container.findChildren(QLabel))
+    committed_txt = ws._tr_view.toPlainText()
     assert "Committed bubble text" in committed_txt
     assert "Second line" in committed_txt
 
@@ -274,15 +274,14 @@ def test_live_transcript_scroll_has_no_empty_void_and_respects_manual_scroll_up(
     win = MeetingSideWindow(storage, lang="en", theme="dark")
     qtbot.addWidget(win)
     win.open_for_meeting(m.id, recording=True)
+    qtbot.wait(30)
     QApplication.processEvents()
 
     ws = win.workspace
-    body = ws._tr_scroll_body
-    comm = ws._committed_container
-    sb = ws._tr_scroll.verticalScrollBar()
+    sb = ws._tr_view.verticalScrollBar()
 
-    # Scroll body height must match actual content height without a giant empty spacer at the bottom
-    assert abs(body.height() - comm.height()) <= 30
+    # Interim container stays collapsed when idle so there is no empty void below the transcript
+    assert ws._interim_container.isVisible() is False
     assert sb.maximum() > 0
 
     # User scrolls up manually to read earlier messages -> interim updates must NOT force scroll back down
@@ -292,6 +291,7 @@ def test_live_transcript_scroll_has_no_empty_void_and_respects_manual_scroll_up(
 
     ws._handle_interim_ui(m.id, "system", "spk_1", "Live interim preview text")
     qtbot.wait(30)
+    assert ws._interim_container.isVisible() is True
     assert sb.value() == 0
 
     # User scrolls back to bottom -> sticky auto-scroll resumes
@@ -345,12 +345,9 @@ def test_transcript_speaker_right_click_opens_menu_and_renames_across_utterances
     QApplication.processEvents()
 
     ws = win.workspace
-    spk_headers = [
-        lbl for lbl in ws._committed_container.findChildren(QLabel)
-        if lbl.property("speaker_key") == "spk_1"
-    ]
-    assert len(spk_headers) == 2
-    assert spk_headers[0].contextMenuPolicy() == Qt.ContextMenuPolicy.CustomContextMenu
+    html_before = ws._tr_view.toHtml()
+    assert html_before.count("spk:spk_1") == 2
+    assert len(ws._tr_view._block_utterance_map) == 3
 
     class _FakeMenu(QMenu):
         def exec(self, *args, **kwargs):  # type: ignore[override]
@@ -360,17 +357,14 @@ def test_transcript_speaker_right_click_opens_menu_and_renames_across_utterances
     monkeypatch.setattr(QDialog, "exec", lambda self_dlg: int(QDialog.DialogCode.Accepted))
     monkeypatch.setattr(QInputDialog, "textValue", lambda self_dlg: "Alex")
 
-    spk_headers[0].customContextMenuRequested.emit(QPoint(5, 5))
+    ws._tr_view.speaker_context_requested.emit("spk_1", win.mapToGlobal(QPoint(40, 40)))
     QApplication.processEvents()
 
     updated_speakers = {s.speaker_key: s.display_name for s in storage.get_speakers(m.id)}
     assert updated_speakers["spk_1"] == "Alex"
-    updated_headers = [
-        lbl for lbl in ws._committed_container.findChildren(QLabel)
-        if lbl.property("speaker_key") == "spk_1"
-    ]
-    assert len(updated_headers) == 2
-    assert all("Alex" in lbl.text() for lbl in updated_headers)
+    plain_after = ws._tr_view.toPlainText()
+    assert plain_after.count("Alex") == 2
+    assert "Speaker 1" not in plain_after
 
 
 def test_summary_copy_button_spacing_and_adaptive_action_items(qtbot, tmp_path: Path) -> None:
@@ -544,7 +538,149 @@ def test_manual_summary_cta_card_and_hidden_workspace_deferral(qtbot, tmp_path: 
     assert hidden_ws.isVisible() is True
     assert hidden_ws._dirty_while_hidden is False
     assert db_utt_reads >= 1
-    rendered_txt = " ".join(lbl.text() for lbl in hidden_ws._committed_container.findChildren(QLabel))
+    rendered_txt = hidden_ws._tr_view.toPlainText()
     assert "Buffered while Hub was hidden" in rendered_txt
+
+
+def test_long_meeting_render_merge_resize_close_stays_fast(qtbot, tmp_path: Path) -> None:
+    import time
+    from PySide6.QtWidgets import QApplication
+
+    storage = MeetingStorage(db_path=tmp_path / "long_perf.db")
+    m = storage.create_meeting(title="117-min Endurance", audio_mode="dual", status="ready")
+    storage.update_meeting(m.id, duration_sec=7038.0)
+    keys = ["you", "spk_1", "spk_2", "spk_3"]
+    for idx, k in enumerate(keys):
+        storage.ensure_speaker(
+            m.id,
+            k,
+            display_name=("You" if k == "you" else f"Speaker {idx}"),
+            color_idx=idx,
+            is_self=(k == "you"),
+        )
+    # Batch insert 1,300 utterances without per-row FTS rebuild, then sync FTS once
+    with storage._connect() as conn:
+        conn.executemany(
+            "INSERT INTO meeting_utterances (meeting_id, speaker_key, channel, start_sec, end_sec, text) "
+            "VALUES (?, ?, ?, ?, ?, ?)",
+            [
+                (
+                    m.id,
+                    keys[i % 4],
+                    "mic" if i % 4 == 0 else "system",
+                    i * 5.4,
+                    i * 5.4 + 4.0,
+                    f"Sentence #{i}: discussing deployment pipeline metrics and review items.",
+                )
+                for i in range(1300)
+            ],
+        )
+        conn.commit()
+    storage.sync_meeting_fts(m.id)
+
+    t0 = time.perf_counter()
+    win = MeetingSideWindow(storage, lang="en", theme="dark")
+    qtbot.addWidget(win)
+    win.open_for_meeting(m.id, recording=False)
+    win.workspace._set_active_tab(1)
+    QApplication.processEvents()
+
+    # Merge spk_3 into spk_2 + resize + close must complete smoothly without UI freeze
+    win.workspace._apply_speaker_change(lambda mid: storage.merge_speakers(mid, "spk_3", "spk_2"))
+    win.resize(390, 680)
+    QApplication.processEvents()
+    win.close()
+    QApplication.processEvents()
+    elapsed = time.perf_counter() - t0
+
+    assert elapsed < 2.0, f"1300-utterance lifecycle took too long: {elapsed:.2f}s"
+    assert len(storage.get_utterances(m.id)) == 1300
+    assert "Sentence #1299" in win.workspace._tr_view.toPlainText()
+
+
+def test_utterance_context_menu_reassigns_single_utterance_speaker(
+    qtbot, tmp_path: Path, monkeypatch
+) -> None:
+    from PySide6.QtCore import QPoint
+    from PySide6.QtWidgets import QApplication, QMenu
+
+    storage = MeetingStorage(db_path=tmp_path / "reassign.db")
+    m = storage.create_meeting(title="Reassign Test", audio_mode="dual", status="ready")
+    storage.ensure_speaker(m.id, "you", display_name="You", color_idx=0, is_self=True)
+    storage.ensure_speaker(m.id, "spk_1", display_name="Alice", color_idx=1, is_self=False)
+    storage.ensure_speaker(m.id, "spk_2", display_name="Bob", color_idx=2, is_self=False)
+
+    u1 = storage.add_utterance(m.id, speaker_key="spk_1", channel="system", start_sec=1.0, end_sec=3.0, text="Line one from Alice")
+    u2 = storage.add_utterance(m.id, speaker_key="spk_1", channel="system", start_sec=4.0, end_sec=6.0, text="Line two actually Bob")
+    u3 = storage.add_utterance(m.id, speaker_key="you", channel="mic", start_sec=7.0, end_sec=9.0, text="My follow-up")
+
+    win = MeetingSideWindow(storage, lang="en", theme="dark")
+    qtbot.addWidget(win)
+    win.open_for_meeting(m.id, recording=False)
+    ws = win.workspace
+    ws._set_active_tab(1)
+    QApplication.processEvents()
+
+    # Verify _block_utterance_map accurately mapped all 3 utterance IDs
+    mapped_utts = {uid: sk for uid, sk in ws._tr_view._block_utterance_map.values()}
+    assert mapped_utts == {u1.id: "spk_1", u2.id: "spk_1", u3.id: "you"}
+
+    # Mock QMenu subclass to choose "Bob" inside the "Change speaker" submenu
+    class _FakeUtteranceMenu(QMenu):
+        def exec(self, *args, **kwargs):  # type: ignore[override]
+            for act in self.actions():
+                sub = act.menu()
+                if sub is not None:
+                    for sub_act in sub.actions():
+                        if sub_act.text() == "Bob":
+                            return sub_act
+            return None
+
+    monkeypatch.setattr("localflow.ui.meeting_window.QMenu", _FakeUtteranceMenu)
+    ws._tr_view.utterance_context_requested.emit(u2.id, "spk_1", win.mapToGlobal(QPoint(50, 50)))
+    QApplication.processEvents()
+
+    by_id = {u.id: u.speaker_key for u in storage.get_utterances(m.id)}
+    assert by_id[u1.id] == "spk_1"
+    assert by_id[u2.id] == "spk_2"
+    assert by_id[u3.id] == "you"
+    assert ws._tr_view._block_utterance_map[max(ws._tr_view._block_utterance_map)][0] == u3.id
+    assert "Bob" in ws._tr_view.toPlainText()
+
+
+def test_expected_speakers_selector_sync_between_sidebar_and_workspace(
+    qtbot, tmp_path: Path, monkeypatch
+) -> None:
+    from PySide6.QtWidgets import QMenu
+
+    storage = MeetingStorage(db_path=tmp_path / "spk_sel.db")
+    page = NotetakerPage(storage, lang="en", theme="dark")
+    qtbot.addWidget(page)
+
+    emitted: list[int] = []
+    page.expected_speakers_changed.connect(emitted.append)
+
+    # Selecting "1 speaker (1-on-1)" via sidebar combo syncs workspace chip and emits signal
+    idx_1 = page._speakers_count_combo.findData(1)
+    assert idx_1 >= 0
+    page._speakers_count_combo.setCurrentIndex(idx_1)
+    assert emitted == [1]
+    assert page.workspace._expected_speakers == 1
+    assert "1 speaker" in page.workspace._speakers_mode_btn.text()
+
+    # Clicking workspace chip menu and choosing "2 speakers" syncs sidebar combo cleanly
+    class _FakeModeMenu(QMenu):
+        def exec(self, *args, **kwargs):  # type: ignore[override]
+            return self.actions()[2]  # index 2 -> count 2
+
+    monkeypatch.setattr("localflow.ui.meeting_window.QMenu", _FakeModeMenu)
+    page.workspace._on_speakers_mode_clicked()
+    assert emitted == [1, 2]
+    assert page._speakers_count_combo.currentData() == 2
+
+    page.retranslate("ru")
+    assert "1 собеседник" in page._speakers_count_combo.itemText(idx_1)
+    assert "До 2 собес." == page.workspace._speakers_mode_btn.text()
+
 
 

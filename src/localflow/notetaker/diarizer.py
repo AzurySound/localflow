@@ -247,12 +247,15 @@ def refine_speaker_clusters(
     similarity_threshold: float = 0.42,
     outlier_threshold: float = 0.25,
     prefix: str = "spk_",
+    max_speakers: int | None = None,
 ) -> dict[int, str]:
     """Post-call centroid clustering to merge split speaker clusters and absorb single-turn outliers."""
     if not items:
         return {}
     if len(items) == 1:
         return {items[0][0]: f"{prefix}1"}
+    if max_speakers is not None and max_speakers <= 1:
+        return {utt_id: f"{prefix}1" for utt_id, _ in items}
 
     embs = [l2_normalize(vec) for _, vec in items]
     clusters: list[list[int]] = [[i] for i in range(len(items))]
@@ -300,6 +303,19 @@ def refine_speaker_clusters(
                     centroids.pop(i)
                     merged = True
                     break
+
+    # Deterministic cap: if a maximum speaker count was specified, merge closest clusters down to it
+    if max_speakers is not None and max_speakers >= 1:
+        while len(clusters) > max_speakers:
+            centroid_mat = np.vstack(centroids)
+            sim_mat = centroid_mat @ centroid_mat.T
+            sim_mat[np.tril_indices(len(clusters))] = -2.0
+            flat = int(np.argmax(sim_mat))
+            a, b = divmod(flat, len(clusters))
+            clusters[a] = clusters[a] + clusters[b]
+            clusters.pop(b)
+            centroids[a] = _centroid(clusters[a])
+            centroids.pop(b)
 
     # Sort clusters by earliest utterance appearance so spk_1 speaks first
     clusters.sort(key=lambda cl: min(cl))

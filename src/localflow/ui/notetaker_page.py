@@ -39,6 +39,7 @@ class NotetakerPage(QWidget):
     resume_meeting_requested = Signal(int)
     regenerate_summary_requested = Signal(int, bool)  # meeting_id, force
     open_side_window_requested = Signal(int)
+    expected_speakers_changed = Signal(int)
     meeting_updated = Signal(int)
 
     def __init__(
@@ -105,12 +106,33 @@ class NotetakerPage(QWidget):
         self._workspace.set_theme(theme)
         self._refresh_button_icons()
         self._mode_combo.update()
+        self._speakers_count_combo.update()
+
+    def set_expected_speakers(self, count: int) -> None:
+        val = max(0, int(count))
+        self._speakers_count_combo.blockSignals(True)
+        idx = self._speakers_count_combo.findData(val)
+        if idx >= 0:
+            self._speakers_count_combo.setCurrentIndex(idx)
+        self._speakers_count_combo.blockSignals(False)
+        self._workspace.set_expected_speakers(val)
+
+    @staticmethod
+    def _speaker_choice_label(count: int, lang: str) -> str:
+        if count <= 0:
+            return tr("notetaker.speakers.auto", lang)
+        if count == 1:
+            return tr("notetaker.speakers.one", lang)
+        return tr("notetaker.speakers.n", lang, n=count)
 
     def retranslate(self, lang: str) -> None:
         self._lang = normalize_language(lang)
         self._update_record_button_text()
         self._mode_combo.setItemText(0, tr("notetaker.mode.dual", self._lang))
         self._mode_combo.setItemText(1, tr("notetaker.mode.mic_only", self._lang))
+        for i in range(self._speakers_count_combo.count()):
+            data = int(self._speakers_count_combo.itemData(i) or 0)
+            self._speakers_count_combo.setItemText(i, self._speaker_choice_label(data, self._lang))
         self._popout_btn.setText(tr("notetaker.btn.popout", self._lang))
         self._export_btn.setText(tr("notetaker.btn.export", self._lang))
         self._delete_btn.setText("")
@@ -170,6 +192,11 @@ class NotetakerPage(QWidget):
         self._mode_combo.addItem("Offline (Mic Only)", "mic_only")
         left_lay.addWidget(self._mode_combo)
 
+        self._speakers_count_combo = DropdownCombo()
+        for cnt in (0, 1, 2, 3, 4, 5):
+            self._speakers_count_combo.addItem(self._speaker_choice_label(cnt, self._lang), cnt)
+        left_lay.addWidget(self._speakers_count_combo)
+
         util_row = QHBoxLayout()
         util_row.setSpacing(6)
         self._popout_btn = QPushButton("Side Window")
@@ -222,6 +249,7 @@ class NotetakerPage(QWidget):
 
     def _connect_signals(self) -> None:
         self._record_btn.clicked.connect(self._on_record_clicked)
+        self._speakers_count_combo.currentIndexChanged.connect(self._on_speakers_count_combo_changed)
         self._popout_btn.clicked.connect(self._on_popout_clicked)
         self._export_btn.clicked.connect(self._on_export_clicked)
         self._delete_btn.clicked.connect(self._on_delete_clicked)
@@ -232,8 +260,23 @@ class NotetakerPage(QWidget):
         self._workspace.stop_meeting_requested.connect(self.stop_meeting_requested.emit)
         self._workspace.resume_meeting_requested.connect(self.resume_meeting_requested.emit)
         self._workspace.regenerate_summary_requested.connect(self.regenerate_summary_requested.emit)
+        self._workspace.expected_speakers_changed.connect(self._on_workspace_expected_speakers)
         self._workspace.meeting_updated.connect(self._on_workspace_meeting_updated)
         self._workspace.delete_meeting_requested.connect(lambda _mid: self.refresh_meetings())
+
+    def _on_speakers_count_combo_changed(self, _idx: int) -> None:
+        val = int(self._speakers_count_combo.currentData() or 0)
+        self._workspace.set_expected_speakers(val)
+        self.expected_speakers_changed.emit(val)
+
+    def _on_workspace_expected_speakers(self, count: int) -> None:
+        val = max(0, int(count))
+        self._speakers_count_combo.blockSignals(True)
+        idx = self._speakers_count_combo.findData(val)
+        if idx >= 0:
+            self._speakers_count_combo.setCurrentIndex(idx)
+        self._speakers_count_combo.blockSignals(False)
+        self.expected_speakers_changed.emit(val)
 
     def set_recording_state(self, active: bool, meeting_id: int | None = None) -> None:
         self._is_recording = active

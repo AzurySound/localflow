@@ -391,6 +391,7 @@ class AppConfig(BaseModel):
     notetaker_diarization_enabled: bool = True
     notetaker_loopback_device_index: int | None = None
     notetaker_auto_summary: bool = False
+    notetaker_expected_speakers: int = Field(default=0, ge=0, le=12)
 
     # External Voice Commands (ATC Timer)
     timer_commands_enabled: bool = True

@@ -177,6 +177,7 @@ class LocalFlowController(QObject):
             vocabulary=parse_vocabulary(self._config.custom_vocabulary),
             whisper_prompt=self._config.whisper_initial_prompt,
             diarization_enabled=self._config.notetaker_diarization_enabled,
+            expected_remote_speakers=self._config.notetaker_expected_speakers,
             lang=self._lang,
         )
         self._meeting_pill_timer = QTimer(self)
@@ -233,6 +234,8 @@ class LocalFlowController(QObject):
         nt.set_level_provider(lvl_getter)
         mw.set_llm_factory(llm_getter)
         mw.set_level_provider(lvl_getter)
+        nt.set_expected_speakers(self._config.notetaker_expected_speakers)
+        mw.set_expected_speakers(self._config.notetaker_expected_speakers)
 
         def _on_utt(utt, spk) -> None:
             nt.notify_utterance(utt.meeting_id, utt, spk)
@@ -427,12 +430,14 @@ class LocalFlowController(QObject):
             )
         )
         nt.meeting_updated.connect(self._sync_side_window_from_hub)
+        nt.expected_speakers_changed.connect(self._on_notetaker_expected_speakers_changed)
 
         mw.start_meeting_requested.connect(self.start_meeting)
         mw.stop_meeting_requested.connect(self.stop_meeting)
         mw.resume_meeting_requested.connect(self.resume_meeting)
         mw.regenerate_summary_requested.connect(self._run_meeting_summary_async)
         mw.meeting_updated.connect(self._sync_hub_from_side_window)
+        mw.expected_speakers_changed.connect(self._on_notetaker_expected_speakers_changed)
         mw.delete_meeting_requested.connect(lambda _mid: nt.refresh_meetings())
         self._meeting_window.back_to_hub_requested.connect(self._settings.show_notetaker)
 
@@ -672,6 +677,7 @@ class LocalFlowController(QObject):
         self._meeting_session.vocabulary = parse_vocabulary(self._config.custom_vocabulary)
         self._meeting_session.whisper_prompt = self._config.whisper_initial_prompt
         self._meeting_session.diarization_enabled = self._config.notetaker_diarization_enabled
+        self._meeting_session.set_expected_remote_speakers(self._config.notetaker_expected_speakers)
         self._meeting_session.lang = self._lang
         try:
             meeting = self._meeting_session.start(
@@ -703,6 +709,7 @@ class LocalFlowController(QObject):
         self._meeting_session.vocabulary = parse_vocabulary(self._config.custom_vocabulary)
         self._meeting_session.whisper_prompt = self._config.whisper_initial_prompt
         self._meeting_session.diarization_enabled = self._config.notetaker_diarization_enabled
+        self._meeting_session.set_expected_remote_speakers(self._config.notetaker_expected_speakers)
         self._meeting_session.lang = self._lang
         try:
             meeting = self._meeting_session.resume(
@@ -726,6 +733,15 @@ class LocalFlowController(QObject):
         self._meeting_pill_timer.start()
         self._restore_pill_idle()
 
+    def _on_notetaker_expected_speakers_changed(self, count: int) -> None:
+        val = max(0, min(12, int(count)))
+        if val != self._config.notetaker_expected_speakers:
+            self._config = self._config.model_copy(update={"notetaker_expected_speakers": val})
+            save_config(self._config)
+        self._meeting_session.set_expected_remote_speakers(val)
+        self._settings.notetaker_tab.set_expected_speakers(val)
+        self._meeting_window.workspace.set_expected_speakers(val)
+
     def _open_active_or_hub_meeting(self) -> None:
         active = self._meeting_session.active_meeting
         if active is not None:
@@ -736,13 +752,19 @@ class LocalFlowController(QObject):
     def _sync_hub_from_side_window(self, mid: int) -> None:
         nt = self._settings.notetaker_tab
         if nt.workspace.current_meeting_id == mid:
-            nt.workspace.set_meeting(mid)
+            if nt.workspace.isVisible():
+                nt.workspace.set_meeting(mid)
+            else:
+                nt.workspace._dirty_while_hidden = True
         nt._refresh_list_labels_only()
 
     def _sync_side_window_from_hub(self, mid: int) -> None:
         mw = self._meeting_window.workspace
         if mw.current_meeting_id == mid:
-            mw.set_meeting(mid)
+            if mw.isVisible():
+                mw.set_meeting(mid)
+            else:
+                mw._dirty_while_hidden = True
 
     def stop_meeting(self) -> None:
         if not self._meeting_session.is_active:
@@ -1746,6 +1768,9 @@ class LocalFlowController(QObject):
         self._meeting_session.vocabulary = vocab
         self._meeting_session.whisper_prompt = new_cfg.whisper_initial_prompt
         self._meeting_session.diarization_enabled = new_cfg.notetaker_diarization_enabled
+        self._meeting_session.set_expected_remote_speakers(new_cfg.notetaker_expected_speakers)
+        self._settings.notetaker_tab.set_expected_speakers(new_cfg.notetaker_expected_speakers)
+        self._meeting_window.workspace.set_expected_speakers(new_cfg.notetaker_expected_speakers)
         self._meeting_session.lang = self._lang
 
         if whisper_changed:

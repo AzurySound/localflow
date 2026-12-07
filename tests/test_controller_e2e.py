@@ -994,6 +994,15 @@ def test_meeting_auto_summary_optional_and_asr_swap_on_config(
     assert ctrl_off._meeting_session.whisper_engine is ctrl_off._asr
     qtbot.waitUntil(lambda: ctrl_off._asr.status.ready, timeout=3000)
 
+    # 4) Deterministic speaker count updates config, live session, Hub, and Side Window cleanly
+    assert AppConfig().notetaker_expected_speakers == 0
+    ctrl_off._on_notetaker_expected_speakers_changed(1)
+    assert ctrl_off._config.notetaker_expected_speakers == 1
+    assert ctrl_off._meeting_session.expected_remote_speakers == 1
+    assert ctrl_off._settings.notetaker_tab._speakers_count_combo.currentData() == 1
+    assert ctrl_off._meeting_window.workspace._expected_speakers == 1
+
+
 
 
 

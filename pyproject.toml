@@ -1,6 +1,6 @@
 [project]
 name = "localflow"
-version = "0.3.4"
+version = "0.3.5"
 description = "Standalone local Wispr Flow alternative for Windows (PySide6 + faster-whisper + embedded llama.cpp / Ollama)"
 readme = "README.md"
 license = "MIT"

@@ -44,6 +44,7 @@ class MeetingSession:
         vocabulary: ParsedVocabulary | None = None,
         whisper_prompt: str = "",
         diarization_enabled: bool = True,
+        expected_remote_speakers: int = 0,
         lang: str = "en",
         on_utterance: Callable[[MeetingUtterance, MeetingSpeaker], None] | None = None,
         on_interim_text: Callable[[int, str, str, str], None] | None = None,
@@ -57,6 +58,7 @@ class MeetingSession:
         self.vocabulary = vocabulary
         self.whisper_prompt = whisper_prompt
         self.diarization_enabled = diarization_enabled
+        self.expected_remote_speakers = max(0, int(expected_remote_speakers))
         self.lang = lang
 
         self.on_utterance = on_utterance
@@ -78,6 +80,19 @@ class MeetingSession:
         self._speaker_counter = 0
         self._lang_votes: dict[str, int] = {}
         self._locked_language: str | None = None
+
+    def _effective_max_speakers(self, audio_mode: str) -> int:
+        if self.expected_remote_speakers <= 0:
+            return 12
+        if audio_mode == "dual":
+            return self.expected_remote_speakers
+        return self.expected_remote_speakers + 1
+
+    def set_expected_remote_speakers(self, count: int) -> None:
+        self.expected_remote_speakers = max(0, int(count))
+        meeting = self._meeting
+        if meeting is not None:
+            self._tracker.max_speakers = max(2, self._effective_max_speakers(meeting.audio_mode))
 
     @property
     def active_meeting(self) -> MeetingRecord | None:
@@ -106,7 +121,9 @@ class MeetingSession:
         )
         self._meeting = meeting
         self._stop_event.clear()
-        self._tracker = OnlineSpeakerTracker()
+        self._tracker = OnlineSpeakerTracker(
+            max_speakers=max(2, self._effective_max_speakers(audio_mode))
+        )
         self._utterance_embeddings = []
         self._remote_utterance_ids = []
         self._recent_system.clear()
@@ -168,6 +185,9 @@ class MeetingSession:
             self._pending_preview = None
 
         mode: AudioMode = "mic_only" if meeting.audio_mode == "mic_only" else "dual"
+        self._tracker = OnlineSpeakerTracker(
+            max_speakers=max(2, self._effective_max_speakers(mode))
+        )
         self._worker = threading.Thread(
             target=self._process_loop,
             name="LocalFlow-MeetingWorker",
@@ -308,8 +328,10 @@ class MeetingSession:
 
         # Group contiguous Whisper sub-segments into speaker turns (~4-10s max before splitting)
         groups = self._group_subsegments(asr_segments)
+        single_remote_dual = meeting.audio_mode == "dual" and self.expected_remote_speakers == 1
         use_diarization = (
             self.diarization_enabled
+            and not single_remote_dual
             and self.embedder.is_available
             and (seg.channel == "system" or meeting.audio_mode == "mic_only")
         )
@@ -509,7 +531,15 @@ class MeetingSession:
 
         t_refine = time.monotonic()
         if len(self._utterance_embeddings) >= 2:
-            remap = refine_speaker_clusters(self._utterance_embeddings)
+            max_spk = (
+                self._effective_max_speakers(meeting.audio_mode)
+                if self.expected_remote_speakers > 0
+                else None
+            )
+            remap = refine_speaker_clusters(
+                self._utterance_embeddings,
+                max_speakers=max_spk,
+            )
             full_remap: dict[int, str] = dict(remap)
             last_key: str | None = None
             for uid in self._remote_utterance_ids:
