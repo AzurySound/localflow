@@ -691,6 +691,19 @@ class OllamaPolisher:
             ],
         }
         resp = self._client.post(f"{self.base_url}/api/chat", json=payload, timeout=max(self.timeout_sec, 60.0))
+        status_code = getattr(resp, "status_code", 200)
+        if isinstance(status_code, int) and status_code >= 400:
+            detail = ""
+            try:
+                err_data = resp.json()
+                if isinstance(err_data, dict) and err_data.get("error"):
+                    detail = str(err_data["error"]).strip()
+            except Exception:
+                detail = ""
+            if not detail:
+                raw_text = str(getattr(resp, "text", "") or "").strip()
+                detail = raw_text[:300] or str(getattr(resp, "reason_phrase", "") or "Error")
+            raise RuntimeError(f"Ollama HTTP {status_code}: {detail}")
         resp.raise_for_status()
         data = resp.json()
         msg = data.get("message") if isinstance(data, dict) else None

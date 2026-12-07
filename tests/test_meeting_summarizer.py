@@ -129,3 +129,109 @@ def test_summarizer_language_lock_and_too_short_guard(tmp_path: Path) -> None:
     assert formatted.summary_md == "Короткое введение.\n\n### Ключевые моменты\n- Деталь 1"
     assert MeetingSummarizer(llm).single_pass_char_limit <= 5000
 
+
+def test_summarizer_hierarchical_reduce_bounds_prompt_size(tmp_path: Path) -> None:
+    import pytest
+
+    storage = MeetingStorage(db_path=tmp_path / "hier_mr.db")
+    m = storage.create_meeting(title="Two Hour Architecture Call")
+    storage.ensure_speaker(m.id, "you", display_name="You", is_self=True)
+    for i in range(95):
+        storage.add_utterance(
+            m.id,
+            speaker_key="you",
+            channel="mic",
+            start_sec=float(i * 15),
+            end_sec=float(i * 15 + 10),
+            text=(
+                f"Point {i}: Detailed engineering discussion about API gateways, retries, database indexing, "
+                "and telemetry budgets across multiple services."
+            ),
+        )
+
+    class _VerboseMapLLM:
+        def __init__(self) -> None:
+            self.calls: list[tuple[str, str]] = []
+
+        def generate_text(
+            self,
+            system_prompt: str,
+            user_prompt: str,
+            *,
+            temperature: float = 0.2,
+            max_tokens: int = 1200,
+        ) -> str:
+            self.calls.append((system_prompt, user_prompt))
+            if "<segment " in user_prompt:
+                return "- Topic detail: agreed on latency budget and schema migration checks.\n" * 10
+            if "<partial_notes_batch>" in user_prompt:
+                return "- Batch digest: confirmed migration rollout and latency limits."
+            return (
+                "TITLE: Architecture Call Outcome\n"
+                "SUMMARY:\n"
+                "Aligned on schema migration and latency targets.\n"
+                "ACTION_ITEMS:\n"
+                "- Ship migration script (You)"
+            )
+
+    llm = _VerboseMapLLM()
+    summarizer = MeetingSummarizer(llm, single_pass_char_limit=2400)
+    reduce_char_limit = max(2400, int(summarizer.single_pass_char_limit * 1.25))
+    steps: list[tuple[str, int, int]] = []
+    res = summarizer.summarize_meeting(
+        storage,
+        m.id,
+        lang="en",
+        on_step=lambda stage, step, total: steps.append((stage, step, total)),
+    )
+
+    assert res.used_map_reduce is True
+    assert "Aligned on schema migration" in res.summary_md
+    merge_calls = [u for _s, u in llm.calls if "<partial_notes_batch>" in u]
+    final_calls = [u for _s, u in llm.calls if "<partial_notes>" in u]
+    assert len(merge_calls) >= 1
+    assert len(final_calls) == 1
+    for prompt in merge_calls + final_calls:
+        assert len(prompt) <= reduce_char_limit + 600
+    assert steps[-1][0] == "write"
+    assert steps[-1][1] == steps[-1][2]
+    assert pytest is not None
+
+
+def test_summarizer_raises_on_empty_llm_output(tmp_path: Path) -> None:
+    import pytest
+
+    storage = MeetingStorage(db_path=tmp_path / "empty_llm.db")
+    m = storage.create_meeting(title="Empty LLM Output")
+    storage.ensure_speaker(m.id, "you", display_name="You", is_self=True)
+    storage.add_utterance(
+        m.id,
+        speaker_key="you",
+        channel="mic",
+        start_sec=0.0,
+        end_sec=4.0,
+        text="Enough words in this meeting transcript so summarizer actually invokes the model.",
+    )
+
+    class _EmptyLLM:
+        def generate_text(self, system_prompt: str, user_prompt: str, **kwargs) -> str:
+            return "   \n  "
+
+    summarizer = MeetingSummarizer(_EmptyLLM(), single_pass_char_limit=5000)
+    with pytest.raises(RuntimeError, match="empty summary"):
+        summarizer.summarize_meeting(storage, m.id, force=True)
+
+    # Also raises on long transcripts when Map returns empty partials
+    for i in range(45):
+        storage.add_utterance(
+            m.id,
+            speaker_key="you",
+            channel="mic",
+            start_sec=float(i * 10 + 10),
+            end_sec=float(i * 10 + 15),
+            text=f"Additional utterance {i} about deployment checks and monitoring thresholds.",
+        )
+    summarizer_mr = MeetingSummarizer(_EmptyLLM(), single_pass_char_limit=2000)
+    with pytest.raises(RuntimeError, match="empty summary"):
+        summarizer_mr.summarize_meeting(storage, m.id, force=True)
+

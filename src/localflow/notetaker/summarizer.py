@@ -131,6 +131,25 @@ def _build_summary_system_prompt(target_lang: str) -> str:
     )
 
 
+def _build_merge_partials_system_prompt(target_lang: str) -> str:
+    if target_lang == "Russian":
+        return (
+            "Объедини и уплотни несколько частичных заметок с одной длинной встречи в единую компактную сводку фактов.\n"
+            "Правила:\n"
+            "- Пиши строго на русском языке, сохраняя имена участников, бренды и технические термины.\n"
+            "- Убери дубликаты и воду, но обязательно сохрани все темы, решения, разногласия, цифры, сроки и задачи с ответственными.\n"
+            "- НИКОГДА не используй длинные тире (em-dash или en-dash); используй дефис '-' или двоеточие.\n"
+            "- Формат: краткий список `- <Тема>: <конкретные факты, решения и итоги>`."
+        )
+    return (
+        "Condense and merge multiple partial notes from one long meeting into a compact factual summary.\n"
+        f"CRITICAL LANGUAGE REQUIREMENT: Write strictly in {target_lang}, preserving participant names, brands, and technical terms.\n"
+        "Remove repetition while keeping every distinct topic, decision, disagreement, number, deadline, and task owner. "
+        "Never use long dashes (em-dash or en-dash); use '-' instead.\n"
+        "Format: concise bullets `- <Topic>: <concrete facts, decisions, and outcomes>`."
+    )
+
+
 _STOP_ACTION_PHRASES: frozenset[str] = frozenset(
     {
         "none",
@@ -204,6 +223,9 @@ class MeetingSummarizer:
         else:
             raw = self._summarize_map_reduce(lines, my_thoughts, lang=lang, on_step=on_step)
             used_mr = True
+
+        if not raw.strip():
+            raise RuntimeError("LLM returned an empty summary response")
 
         parsed = self._parse_summary_output(raw, fallback_title=meeting.title)
         storage.update_meeting(
@@ -281,6 +303,7 @@ class MeetingSummarizer:
                 "Ignore obvious ASR glitches. Avoid passive bureaucratic phrasing. Never use long dashes; use '-' instead."
             )
         partials: list[str] = []
+        map_max_tokens = 450 if len(chunks) > 6 else 700
         for idx, chunk in enumerate(chunks, start=1):
             if on_step is not None:
                 on_step("analyze", idx, total_steps)
@@ -288,15 +311,71 @@ class MeetingSummarizer:
                 map_system,
                 f"<segment index='{idx}/{len(chunks)}'>\n{chunk}\n</segment>",
                 temperature=0.15,
-                max_tokens=700,
+                max_tokens=map_max_tokens,
             )
             if part.strip():
                 partials.append(f"### Part {idx}\n{part.strip()}")
 
-        combined = "\n\n".join(partials)
+        current_partials = [p for p in partials if p.strip()]
+        if not current_partials and not my_thoughts:
+            raise RuntimeError("LLM returned an empty summary response")
+
+        # Hierarchically condense partial summaries so final Reduce always fits the context window.
+        reduce_char_limit = max(2400, int(self.single_pass_char_limit * 1.25))
+        completed_steps = len(chunks)
+        sep = "\n\n"
+        per_item_cap = max(400, (reduce_char_limit - len(sep)) // 2)
+        merge_system = _build_merge_partials_system_prompt(target_lang)
+
+        while len(sep.join(current_partials)) > reduce_char_limit and len(current_partials) > 1:
+            batches: list[list[str]] = []
+            cur_batch: list[str] = []
+            cur_len = 0
+            for raw_part in current_partials:
+                part = raw_part[:per_item_cap] if len(raw_part) > per_item_cap else raw_part
+                added = len(part) if not cur_batch else len(sep) + len(part)
+                if cur_batch and cur_len + added > reduce_char_limit:
+                    batches.append(cur_batch)
+                    cur_batch = [part]
+                    cur_len = len(part)
+                else:
+                    cur_batch.append(part)
+                    cur_len += added
+            if cur_batch:
+                batches.append(cur_batch)
+
+            merge_calls = sum(1 for b in batches if len(b) > 1)
+            if merge_calls == 0:
+                break
+            dynamic_total = completed_steps + merge_calls + 1
+            next_partials: list[str] = []
+            for b in batches:
+                if len(b) == 1:
+                    next_partials.append(b[0])
+                    continue
+                completed_steps += 1
+                if on_step is not None:
+                    on_step("analyze", completed_steps, dynamic_total)
+                batch_text = sep.join(b)
+                merged = self.llm.generate_text(
+                    merge_system,
+                    f"<partial_notes_batch>\n{batch_text}\n</partial_notes_batch>",
+                    temperature=0.15,
+                    max_tokens=550,
+                )
+                if merged.strip():
+                    next_partials.append(merged.strip())
+            if not next_partials:
+                break
+            current_partials = next_partials
+
+        combined = sep.join(current_partials)
+        if len(combined) > reduce_char_limit:
+            combined = combined[:reduce_char_limit]
         thoughts_block = f"\n\n<my_thoughts>\n{my_thoughts}\n</my_thoughts>" if my_thoughts else ""
+        final_step = completed_steps + 1
         if on_step is not None:
-            on_step("write", total_steps, total_steps)
+            on_step("write", final_step, final_step)
         reduce_system = _build_summary_system_prompt(target_lang)
         return self.llm.generate_text(
             reduce_system,

@@ -444,6 +444,7 @@ class MeetingNoteWorkspace(QWidget):
         self._expected_speakers: int = 0
         self._summarizing_meeting_id: int | None = None
         self._too_short_meeting_id: int | None = None
+        self._summary_error_by_meeting: dict[int, str] = {}
         self._loading_ui = False
         self._live_banner_dismissed = False
         self._qa_scope: str = "current"
@@ -550,6 +551,7 @@ class MeetingNoteWorkspace(QWidget):
         self._force_sum_btn.setText(tr("notetaker.summary.force", self._lang))
         self._manual_summary_lbl.setText(tr("notetaker.summary.manual_hint", self._lang))
         self._generate_summary_btn.setText(tr("notetaker.btn.generate_summary", self._lang))
+        self._retry_summary_btn.setText(tr("notetaker.btn.retry_summary", self._lang))
         self._copy_summary_btn.setText(tr("notetaker.btn.copy", self._lang))
         self._regen_btn.setText(tr("notetaker.btn.regenerate", self._lang))
         self._action_header.setText(tr("notetaker.action_items", self._lang))
@@ -650,6 +652,7 @@ class MeetingNoteWorkspace(QWidget):
     def set_summary_step(self, meeting_id: int, stage: str, step: int, total: int) -> None:
         self._summarizing_meeting_id = meeting_id
         self._too_short_meeting_id = None
+        self._summary_error_by_meeting.pop(meeting_id, None)
         if self._current_meeting_id == meeting_id:
             key = {
                 "refine": "notetaker.summary.step_refine",
@@ -660,21 +663,24 @@ class MeetingNoteWorkspace(QWidget):
             subtitle = tr("notetaker.summary.step_of", self._lang, step=step, total=total)
             self._progress_card.set_progress(title, subtitle)
             self._progress_card.set_active(True)
+            self._summary_error_card.setVisible(False)
             self._too_short_card.setVisible(False)
             self._manual_summary_card.setVisible(False)
             self._regen_btn.setEnabled(False)
             self._generate_summary_btn.setEnabled(False)
+            self._retry_summary_btn.setEnabled(False)
 
     def set_summary_done(self, meeting_id: int, *, too_short: bool = False, error: str = "") -> None:
         if self._summarizing_meeting_id == meeting_id:
             self._summarizing_meeting_id = None
         self._too_short_meeting_id = meeting_id if too_short else None
+        if error:
+            self._summary_error_by_meeting[meeting_id] = error
+        else:
+            self._summary_error_by_meeting.pop(meeting_id, None)
         if self._current_meeting_id == meeting_id:
             self._progress_card.set_active(False)
             self._render_current_meeting(force_transcript_rebuild=False)
-            if error:
-                self._summary_view.setVisible(True)
-                self._summary_view.setPlainText(f"{tr('notetaker.summary_error', self._lang)}: {error}")
 
     def notify_utterance(self, meeting_id: int, utt: MeetingUtterance, speaker: MeetingSpeaker) -> None:
         self._utterance_signal.emit(meeting_id, utt, speaker)
@@ -928,6 +934,22 @@ class MeetingNoteWorkspace(QWidget):
         self._too_short_card.setVisible(False)
         sum_lay.addWidget(self._too_short_card)
 
+        self._summary_error_card = QFrame()
+        self._summary_error_card.setObjectName("SummaryErrorCard")
+        err_lay = QHBoxLayout(self._summary_error_card)
+        err_lay.setContentsMargins(14, 12, 14, 12)
+        err_lay.setSpacing(10)
+        self._summary_error_lbl = QLabel()
+        self._summary_error_lbl.setObjectName("SummaryErrorLabel")
+        self._summary_error_lbl.setWordWrap(True)
+        self._retry_summary_btn = QPushButton(tr("notetaker.btn.retry_summary", self._lang))
+        self._retry_summary_btn.setObjectName("WisprPillBtn")
+        self._retry_summary_btn.setCursor(Qt.CursorShape.PointingHandCursor)
+        err_lay.addWidget(self._summary_error_lbl, 1)
+        err_lay.addWidget(self._retry_summary_btn)
+        self._summary_error_card.setVisible(False)
+        sum_lay.addWidget(self._summary_error_card)
+
         self._manual_summary_card = QFrame()
         self._manual_summary_card.setObjectName("WisprSubtleCard")
         ms_lay = QHBoxLayout(self._manual_summary_card)
@@ -1070,6 +1092,7 @@ class MeetingNoteWorkspace(QWidget):
         self._copy_summary_btn.clicked.connect(self._on_copy_summary_clicked)
         self._regen_btn.clicked.connect(self._on_regen_clicked)
         self._generate_summary_btn.clicked.connect(self._on_regen_clicked)
+        self._retry_summary_btn.clicked.connect(self._on_regen_clicked)
         self._force_sum_btn.clicked.connect(self._on_force_summarize_clicked)
         self._dock_state_btn.clicked.connect(self._on_dock_state_clicked)
         self._speakers_mode_btn.clicked.connect(self._on_speakers_mode_clicked)
@@ -1099,6 +1122,9 @@ class MeetingNoteWorkspace(QWidget):
         chip_border = t["chip_border"]
         hover_bg = t["hover_bg"]
         divider = t["divider"]
+        err_card_bg = "#fef2f2" if self._theme == "light" else "#291619"
+        err_card_border = "#fecaca" if self._theme == "light" else "#7f1d1d"
+        err_fg = "#b91c1c" if self._theme == "light" else "#fca5a5"
 
         self.setStyleSheet(
             f"""
@@ -1127,6 +1153,15 @@ class MeetingNoteWorkspace(QWidget):
                 background-color: {card_bg};
                 border: 1px solid {card_border};
                 border-radius: 12px;
+            }}
+            QFrame#SummaryErrorCard {{
+                background-color: {err_card_bg};
+                border: 1px solid {err_card_border};
+                border-radius: 12px;
+            }}
+            QLabel#SummaryErrorLabel {{
+                font-size: 12px;
+                color: {err_fg};
             }}
             QLabel#SummaryProgressTitle {{
                 font-size: 14px;
@@ -1323,6 +1358,7 @@ class MeetingNoteWorkspace(QWidget):
         can_gen_summary = has_meeting and not self._is_recording and self._summarizing_meeting_id != mid
         self._regen_btn.setEnabled(can_gen_summary)
         self._generate_summary_btn.setEnabled(can_gen_summary)
+        self._retry_summary_btn.setEnabled(can_gen_summary)
         self._live_wave.set_active(is_rec_this and self.isVisible())
         self._update_dock_controls()
 
@@ -1335,6 +1371,7 @@ class MeetingNoteWorkspace(QWidget):
                 self._thoughts_edit.setPlainText("")
                 self._summary_view.setPlainText(tr("notetaker.empty_hint", self._lang))
                 self._summary_view.setVisible(True)
+                self._summary_error_card.setVisible(False)
                 self._too_short_card.setVisible(False)
                 self._manual_summary_card.setVisible(False)
                 self._progress_card.set_active(False)
@@ -1359,12 +1396,17 @@ class MeetingNoteWorkspace(QWidget):
             if self._thoughts_edit.toPlainText() != meeting.my_thoughts:
                 self._thoughts_edit.setPlainText(meeting.my_thoughts)
 
-            is_sum_active = self._summarizing_meeting_id == mid or meeting.status == "summarizing"
+            assert mid is not None
+            is_sum_active = self._summarizing_meeting_id == mid
             self._progress_card.set_active(is_sum_active)
+            summary_error = self._summary_error_by_meeting.get(mid, "")
+            show_error_card = has_meeting and not is_sum_active and bool(summary_error)
+            has_summary = bool(meeting.summary_md.strip())
             show_too_short = (
                 not is_sum_active
                 and not is_rec_this
-                and not meeting.summary_md.strip()
+                and not has_summary
+                and not show_error_card
                 and self._too_short_meeting_id == mid
             )
             show_manual_cta = (
@@ -1372,16 +1414,24 @@ class MeetingNoteWorkspace(QWidget):
                 and not is_sum_active
                 and not is_rec_this
                 and not show_too_short
-                and not bool(meeting.summary_md.strip())
+                and not show_error_card
+                and not has_summary
             )
+            self._summary_error_card.setVisible(show_error_card)
+            if show_error_card:
+                self._summary_error_lbl.setText(f"{tr('notetaker.summary_error', self._lang)}: {summary_error}")
             self._too_short_card.setVisible(show_too_short)
             self._manual_summary_card.setVisible(show_manual_cta)
-            self._summary_view.setVisible(not show_too_short and not show_manual_cta)
-            if meeting.summary_md.strip():
+            self._summary_view.setVisible(
+                has_summary or (not show_too_short and not show_manual_cta and not show_error_card)
+            )
+            if has_summary:
                 self._set_summary_markdown(meeting.summary_md)
             else:
                 self._summary_view.setPlainText(
-                    "" if (show_too_short or show_manual_cta or is_sum_active) else tr("notetaker.no_summary", self._lang)
+                    ""
+                    if (show_too_short or show_manual_cta or show_error_card or is_sum_active)
+                    else tr("notetaker.no_summary", self._lang)
                 )
         finally:
             self._loading_ui = False
@@ -2166,12 +2216,18 @@ class MeetingNoteWorkspace(QWidget):
     def _on_regen_clicked(self) -> None:
         if self._current_meeting_id is None:
             return
+        self._regen_btn.setEnabled(False)
+        self._generate_summary_btn.setEnabled(False)
+        self._retry_summary_btn.setEnabled(False)
         self._save_thoughts_now()
         self.regenerate_summary_requested.emit(self._current_meeting_id, False)
 
     def _on_force_summarize_clicked(self) -> None:
         if self._current_meeting_id is None:
             return
+        self._regen_btn.setEnabled(False)
+        self._generate_summary_btn.setEnabled(False)
+        self._retry_summary_btn.setEnabled(False)
         self._save_thoughts_now()
         self.regenerate_summary_requested.emit(self._current_meeting_id, True)
 

@@ -683,4 +683,68 @@ def test_expected_speakers_selector_sync_between_sidebar_and_workspace(
     assert "До 2 собес." == page.workspace._speakers_mode_btn.text()
 
 
+def test_notetaker_summary_error_persists_after_refresh_and_allows_retry(qtbot, tmp_path: Path) -> None:
+    from PySide6.QtWidgets import QApplication
+
+    storage = MeetingStorage(db_path=tmp_path / "sum_err.db")
+    m = storage.create_meeting(title="Failed Summary Meeting", audio_mode="dual", status="ready")
+    storage.ensure_speaker(m.id, "you", display_name="You", color_idx=0, is_self=True)
+    storage.add_utterance(
+        m.id,
+        speaker_key="you",
+        channel="mic",
+        start_sec=1.0,
+        end_sec=6.0,
+        text="This transcript has plenty of words to attempt summary generation cleanly.",
+    )
+
+    page = NotetakerPage(storage, lang="ru", theme="dark")
+    qtbot.addWidget(page)
+    page.show()
+    ws = page.workspace
+    ws._set_active_tab(2)
+    QApplication.processEvents()
+
+    emitted: list[tuple[int, bool]] = []
+    page.regenerate_summary_requested.connect(lambda mid, force: emitted.append((mid, force)))
+
+    # Attempt 1 fails -> NotetakerPage.notify_summary_done calls refresh_meetings(),
+    # which must keep the visible error card instead of silently returning to manual CTA.
+    page.notify_summary_step(m.id, "analyze", 29, 29)
+    storage.update_meeting(m.id, status="error")
+    page.notify_summary_done(m.id, error="Ollama HTTP 400: prompt too long")
+    QApplication.processEvents()
+
+    assert ws._summary_error_card.isVisible() is True
+    assert "Ошибка генерации саммари" in ws._summary_error_lbl.text()
+    assert "Ollama HTTP 400: prompt too long" in ws._summary_error_lbl.text()
+    assert ws._manual_summary_card.isVisible() is False
+    assert ws._retry_summary_btn.isEnabled() is True
+    assert ws._regen_btn.isEnabled() is True
+
+    # Retrying 2nd & 3rd times continues emitting regenerate_summary_requested cleanly
+    ws._retry_summary_btn.click()
+    assert emitted == [(m.id, False)]
+    page.notify_summary_step(m.id, "analyze", 1, 2)
+    assert ws._summary_error_card.isVisible() is False
+    assert ws._retry_summary_btn.isEnabled() is False
+
+    page.notify_summary_done(m.id, error="Ollama HTTP 400: still failed")
+    QApplication.processEvents()
+    assert ws._summary_error_card.isVisible() is True
+    assert ws._retry_summary_btn.isEnabled() is True
+
+    ws._retry_summary_btn.click()
+    assert emitted == [(m.id, False), (m.id, False)]
+    storage.update_meeting(m.id, summary_md="### Итог\nВсё готово.", status="ready")
+    page.notify_summary_done(m.id)
+    QApplication.processEvents()
+
+    assert ws._summary_error_card.isVisible() is False
+    assert ws._manual_summary_card.isVisible() is False
+    assert ws._summary_view.isVisible() is True
+    assert "Всё готово." in ws._summary_view.toPlainText()
+
+
+
 

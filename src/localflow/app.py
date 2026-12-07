@@ -137,6 +137,7 @@ class LocalFlowController(QObject):
         self._pending_selected_text: str | None = None
         self._is_command_mode = False
         self._shutting_down = False
+        self._summarizing_meeting_ids: set[int] = set()
         self._asr_status_kind = "loading"
         self._asr_status_obj: ASRStatus | None = None
         self._asr_downloading = False
@@ -833,12 +834,15 @@ class LocalFlowController(QObject):
             self._meeting_summary_done.emit(meeting_id, False, "")
 
     def _run_meeting_summary_async(self, meeting_id: int, force: bool = False) -> None:
-        if not self._config.llm_enabled:
+        if meeting_id in self._summarizing_meeting_ids:
+            return
+        if not self._config.llm_enabled or self._polisher is None:
             self._meeting_summary_done.emit(meeting_id, False, tr("notetaker.llm_unavailable", self._lang))
             return
         target_lang = self._lang
         polisher = self._polisher
         storage = self._meeting_storage
+        self._summarizing_meeting_ids.add(meeting_id)
         self._meeting_storage.update_meeting(meeting_id, status="summarizing")
         self._meeting_summary_step.emit(meeting_id, "analyze", 1, 2)
 
@@ -877,6 +881,8 @@ class LocalFlowController(QObject):
                 )
                 storage.update_meeting(meeting_id, status="error")
                 self._meeting_summary_done.emit(meeting_id, False, str(exc))
+            finally:
+                self._summarizing_meeting_ids.discard(meeting_id)
 
         threading.Thread(target=_worker, name="LocalFlow-MeetingSummary", daemon=True).start()
 
@@ -887,6 +893,8 @@ class LocalFlowController(QObject):
     def _on_meeting_summary_done_ui(self, meeting_id: int, too_short: bool, err: str) -> None:
         self._settings.notetaker_tab.notify_summary_done(meeting_id, too_short=too_short, error=err)
         self._meeting_window.workspace.set_summary_done(meeting_id, too_short=too_short, error=err)
+        if err:
+            self._pill.show_notice(tr("notetaker.summary_error", self._lang), duration_ms=3500)
 
     def _set_state(self, state: AppState) -> None:
         self._state = state

@@ -7,7 +7,7 @@
 
 <p align="center">
   <a href="https://github.com/AzurySound/localflow/releases/latest">
-    <img src="https://img.shields.io/badge/Download-LocalFlow%20Setup%20(v0.3.2)-2563eb?style=for-the-badge&logo=windows&logoColor=white" alt="Download">
+    <img src="https://img.shields.io/badge/Download-LocalFlow%20Setup%20(v0.3.6)-2563eb?style=for-the-badge&logo=windows&logoColor=white" alt="Download">
   </a>
 </p>
 
@@ -19,7 +19,7 @@
   <img src="https://img.shields.io/badge/Platform-Windows%2010%20%2F%2011-blue?logo=windows" alt="Platform">
   <img src="https://img.shields.io/badge/License-MIT-green" alt="MIT License">
   <img src="https://img.shields.io/badge/Engine-faster--whisper%20%2B%20llama.cpp-violet" alt="Engine">
-  <img src="https://img.shields.io/badge/Tests-252%20passing-brightgreen" alt="Tests">
+  <img src="https://img.shields.io/badge/Tests-406%20passing-brightgreen" alt="Tests">
 </p>
 
 ---
@@ -50,6 +50,7 @@
   - 📄 **Docs & Email** (Word, Notion, Outlook): clean paragraphs and bullet points.
   - ⌨ **Raw Mode**: direct transcript without LLM edits.
 - **Standalone Engine**: Includes an embedded `llama.cpp` runtime with Vulkan GPU acceleration & 1-click model downloads. External **Ollama** is also supported.
+- **ATC Timer Voice Commands** *(optional)*: Control timers, stopwatches, and Pomodoro presets by voice when paired with [ATC](https://github.com/YoloAsh/atc).
 - **Bilingual & Themed**: English and Russian UI with Dark, Light, and System themes.
 
 ---
@@ -59,9 +60,9 @@
 Record and summarize online or in-person calls locally — no bots joining your call, and no calendar connection required.
 
 - **Dual-Stream Capture (`Mic + System Audio`)**: Records your microphone together with Windows system audio via WASAPI loopback, with echo-bleed suppression.
-- **Speaker Diarization**: Distinguishes `You` from remote participants (`Speaker 1`, `Speaker 2`, …) using ONNX speaker embeddings, post-meeting cluster refinement, and click-to-rename chips.
-- **Meeting Side Window**: Live streaming transcript bubbles, transcript search, manual *My thoughts* notes, **Pause / Resume**, and parallel voice dictation while a meeting is active.
-- **AI Summary & Q&A**: Generates structured summaries (**TL;DR**, **Key Points**, **Action Items**) in your configured UI language, plus an interactive *Ask anything about this meeting* Q&A bar.
+- **Speaker Diarization**: Distinguishes `You` from remote participants (`Speaker 1`, `Speaker 2`, …) using ONNX speaker embeddings, optional deterministic remote speaker limits (`Auto`, `1`, `2–5`), click-to-rename/merge chips, and right-click per-utterance reassignment.
+- **Meeting Side Window**: Live streaming transcript bubbles, fast virtualized multi-hour transcript viewer, transcript search, manual *My thoughts* notes, **Pause / Resume**, and parallel voice dictation while a meeting is active.
+- **On-Demand AI Summary & Q&A**: Generates structured summaries (**TL;DR**, **Key Points**, **Action Items**) via hierarchical Map-Reduce for multi-hour calls in your configured UI language, plus an interactive *Ask anything about this meeting* Q&A bar.
 
 <p align="center">
   <img src="docs/screenshots/notetaker_transcript.png" alt="LocalFlow Notetaker Live Transcript" width="380">&nbsp;&nbsp;
@@ -88,7 +89,7 @@ Record and summarize online or in-person calls locally — no bots joining your 
 
 ## Quick Install
 
-1. Download **[LocalFlow-Setup-0.3.2.exe](https://github.com/AzurySound/localflow/releases/latest)** *(or the zero-install `LocalFlow-0.3.2-portable.zip`)*.
+1. Download **[LocalFlow-Setup-0.3.6.exe](https://github.com/AzurySound/localflow/releases/latest)** *(or the zero-install `LocalFlow-0.3.6-portable.zip`)*.
 2. Run the installer (installs per-user, no admin rights required).
 3. On first launch, download the recommended lightweight models in 1 click:
    - **Speech Recognition**: Whisper `small` (~460 MB) or `large-v3-turbo` (~1.6 GB).
@@ -125,7 +126,7 @@ uv run localflow
 ### Run Tests
 ```powershell
 uv run pytest -q
-# 252 passed, 41 subtests passed
+# 406 passed, 41 subtests passed
 ```
 
 ### Build Installer

@@ -343,6 +343,29 @@ class TestOllamaPolisher(unittest.TestCase):
         self.assertNotIn("category=ide_terminal", sys_msg)
         self.assertNotIn("process=Antigravity.exe", sys_msg)
 
+    def test_generate_text_raises_runtime_error_with_ollama_error_body(self) -> None:
+        def json_err_handler(request: httpx.Request) -> httpx.Response:
+            return httpx.Response(
+                400,
+                json={"error": "the prompt is longer than the context length currently available to the model"},
+            )
+
+        client = httpx.Client(transport=httpx.MockTransport(json_err_handler))
+        polisher = OllamaPolisher(client=client)
+        with self.assertRaises(RuntimeError) as ctx:
+            polisher.generate_text("sys", "very long prompt")
+        self.assertIn("Ollama HTTP 400", str(ctx.exception))
+        self.assertIn("longer than the context length", str(ctx.exception))
+
+        def text_err_handler(request: httpx.Request) -> httpx.Response:
+            return httpx.Response(400, text="bad payload")
+
+        client2 = httpx.Client(transport=httpx.MockTransport(text_err_handler))
+        polisher2 = OllamaPolisher(client=client2)
+        with self.assertRaises(RuntimeError) as ctx2:
+            polisher2.generate_text("sys", "bad prompt")
+        self.assertIn("Ollama HTTP 400: bad payload", str(ctx2.exception))
+
 
 if __name__ == "__main__":
     unittest.main()
