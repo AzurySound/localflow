@@ -65,8 +65,14 @@ def parse_vocabulary(raw: str) -> ParsedVocabulary:
     return ParsedVocabulary(terms=tuple(terms), replacements=tuple(replacements))
 
 
-def build_whisper_initial_prompt(base_prompt: str, vocab: ParsedVocabulary) -> str:
-    """Merge base Whisper initial_prompt with personal terms and replacement targets."""
+def build_whisper_initial_prompt(
+    base_prompt: str,
+    vocab: ParsedVocabulary,
+    *,
+    include_replacements: bool = True,
+    max_vocab_chars: int = _MAX_WHISPER_VOCAB_CHARS,
+) -> str:
+    """Merge base Whisper initial_prompt with personal terms and optional replacement targets."""
     base = base_prompt.strip()
     seen: set[str] = set()
     candidates: list[str] = []
@@ -80,23 +86,25 @@ def build_whisper_initial_prompt(base_prompt: str, vocab: ParsedVocabulary) -> s
             seen.add(key)
             candidates.append(norm)
 
-    for _src, dst in vocab.replacements:
-        norm = _normalize_spaces(dst).rstrip("*")
-        if not norm:
-            continue
-        key = norm.casefold()
-        if key not in seen:
-            seen.add(key)
-            candidates.append(norm)
+    if include_replacements:
+        for _src, dst in vocab.replacements:
+            norm = _normalize_spaces(dst).rstrip("*")
+            if not norm:
+                continue
+            key = norm.casefold()
+            if key not in seen:
+                seen.add(key)
+                candidates.append(norm)
 
     if not candidates:
         return base
 
+    limit = max(0, int(max_vocab_chars))
     kept: list[str] = []
     current_len = 0
     for item in candidates:
         added_len = len(item) if not kept else len(item) + 2  # ", "
-        if current_len + added_len > _MAX_WHISPER_VOCAB_CHARS:
+        if current_len + added_len > limit:
             break
         kept.append(item)
         current_len += added_len

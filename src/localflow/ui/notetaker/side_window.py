@@ -308,6 +308,8 @@ class MeetingSideWindow(QWidget):
         menu.setStyleSheet(build_menu_stylesheet(self._theme))
         regen_act = menu.addAction(tr("notetaker.btn.regenerate", self._lang))
         force_act = menu.addAction(tr("notetaker.summary.force", self._lang))
+        clean_act = menu.addAction(tr("notetaker.btn.clean_artifacts", self._lang))
+        clean_act.setEnabled(not self.workspace._is_recording)
         menu.addSeparator()
         del_act = menu.addAction(tr("notetaker.btn.delete", self._lang))
         del_act.setEnabled(not self.workspace._is_recording)
@@ -317,7 +319,27 @@ class MeetingSideWindow(QWidget):
             self.workspace.regenerate_summary_requested.emit(mid, False)
         elif chosen == force_act:
             self.workspace.regenerate_summary_requested.emit(mid, True)
+        elif chosen == clean_act:
+            self._on_clean_artifacts_clicked(mid)
         elif chosen == del_act:
             self._storage.delete_meeting(mid, hard=False)
             self.workspace.delete_meeting_requested.emit(mid)
             self.hide()
+
+    def _on_clean_artifacts_clicked(self, meeting_id: int) -> None:
+        prompt = ""
+        try:
+            from localflow.config import load_config
+            from localflow.vocabulary import build_whisper_initial_prompt, parse_vocabulary
+
+            cfg = load_config()
+            prompt = build_whisper_initial_prompt(
+                cfg.whisper_initial_prompt,
+                parse_vocabulary(cfg.custom_vocabulary),
+            )
+        except Exception:
+            prompt = ""
+        if self._storage.clean_meeting_transcript(meeting_id, initial_prompt=prompt) > 0:
+            self.workspace._last_transcript_render_sig = None
+            self.workspace.set_meeting(meeting_id)
+            self.workspace.meeting_updated.emit(meeting_id)

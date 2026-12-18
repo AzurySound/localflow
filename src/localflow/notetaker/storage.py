@@ -515,6 +515,32 @@ class MeetingStorage:
             self._sync_fts(conn, meeting_id)
             conn.commit()
 
+    def clean_meeting_transcript(self, meeting_id: int, *, initial_prompt: str = "") -> int:
+        """Deterministically strip Whisper hallucination utterances from a stored meeting."""
+        from localflow.asr.hallucinations import clean_whisper_hallucinations
+
+        changed = 0
+        with self._connect() as conn:
+            rows = conn.execute(
+                "SELECT id, text FROM meeting_utterances WHERE meeting_id = ?",
+                (meeting_id,),
+            ).fetchall()
+            for row in rows:
+                uid = int(row["id"])
+                orig = str(row["text"] or "")
+                cleaned = clean_whisper_hallucinations(orig, initial_prompt=initial_prompt)
+                if cleaned == orig:
+                    continue
+                changed += 1
+                if not cleaned:
+                    conn.execute("DELETE FROM meeting_utterances WHERE id = ?", (uid,))
+                else:
+                    conn.execute("UPDATE meeting_utterances SET text = ? WHERE id = ?", (cleaned, uid))
+            if changed:
+                self._sync_fts(conn, meeting_id)
+                conn.commit()
+        return changed
+
     def apply_speaker_remap(self, meeting_id: int, utterance_to_speaker: dict[int, str], speaker_names: dict[str, str]) -> None:
         """Batch-update utterance speaker assignments after post-call agglomerative clustering."""
         with self._connect() as conn:

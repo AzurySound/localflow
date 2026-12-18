@@ -292,16 +292,21 @@ class WhisperEngine:
             self._last_detected_language = None
 
     @staticmethod
-    def _filter_segment_text(seg) -> str:
+    def _filter_segment_text(seg, *, initial_prompt: str = "") -> str:
         """Drop low-confidence non-speech segments and clean known Whisper hallucinations."""
         no_speech = float(getattr(seg, "no_speech_prob", 0.0) or 0.0)
         avg_logprob = float(getattr(seg, "avg_logprob", 0.0) or 0.0)
+        compression_ratio = float(getattr(seg, "compression_ratio", 0.0) or 0.0)
         if no_speech > 0.65 and avg_logprob < -0.9:
+            return ""
+        if no_speech > 0.35 and avg_logprob < -1.25:
+            return ""
+        if compression_ratio > 2.4 and avg_logprob < -0.5:
             return ""
         raw_txt = seg.text.strip() if getattr(seg, "text", None) else ""
         if not raw_txt:
             return ""
-        return clean_whisper_hallucinations(raw_txt)
+        return clean_whisper_hallucinations(raw_txt, initial_prompt=initial_prompt)
 
     def _run_and_collect_locked(
         self,
@@ -354,8 +359,15 @@ class WhisperEngine:
                 language=language,
                 beam_size=beam_size,
             )
-            parts = [txt for seg in segments if (txt := self._filter_segment_text(seg))]
-            return clean_whisper_hallucinations(" ".join(parts).strip())
+            parts = [
+                txt
+                for seg in segments
+                if (txt := self._filter_segment_text(seg, initial_prompt=effective_prompt))
+            ]
+            return clean_whisper_hallucinations(
+                " ".join(parts).strip(),
+                initial_prompt=effective_prompt,
+            )
 
     def transcribe_segments(
         self,
@@ -370,13 +382,16 @@ class WhisperEngine:
             return []
 
         above = np.flatnonzero(np.abs(audio) >= 0.003)
-        if above.size == 0:
+        if above.size < max(1, int(sample_rate * 0.01)):
             return []
         pad_samples = int(sample_rate * 120 / 1000)
         trim_start = max(0, int(above[0]) - pad_samples)
         trim_end = min(len(audio), int(above[-1]) + 1 + pad_samples)
         trimmed = audio[trim_start:trim_end]
         if trimmed.size == 0:
+            return []
+        rms = float(np.sqrt(np.mean(np.square(trimmed, dtype=np.float32))))
+        if rms < 0.0012:
             return []
         offset_sec = float(trim_start) / float(max(1, sample_rate))
 
@@ -385,7 +400,7 @@ class WhisperEngine:
             segments = self._run_and_collect_locked(trimmed, effective_prompt, language=language)
             result: list[TranscriptSegment] = []
             for seg in segments:
-                txt = self._filter_segment_text(seg)
+                txt = self._filter_segment_text(seg, initial_prompt=effective_prompt)
                 if not txt:
                     continue
                 seg_start = max(0.0, float(getattr(seg, "start", 0.0)) + offset_sec)

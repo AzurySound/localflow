@@ -396,7 +396,12 @@ class MeetingSession:
 
     def _build_effective_prompt(self) -> str:
         return (
-            build_whisper_initial_prompt(self.whisper_prompt, self.vocabulary)
+            build_whisper_initial_prompt(
+                self.whisper_prompt,
+                self.vocabulary,
+                include_replacements=False,
+                max_vocab_chars=180,
+            )
             if self.vocabulary is not None
             else self.whisper_prompt
         )
