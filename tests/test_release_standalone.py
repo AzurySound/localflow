@@ -2,15 +2,15 @@ from __future__ import annotations
 
 import io
 import json
-from pathlib import Path
 import threading
 import zipfile
+from pathlib import Path
 
 import httpx
 import pytest
 
 from localflow.autostart import build_autostart_command
-from localflow.config import AppConfig, create_first_run_config, load_config, save_config
+from localflow.config import AppConfig, create_first_run_config, load_config
 from localflow.injector.window_context import classify_window
 from localflow.llm.downloader import (
     DownloadCancelledError,

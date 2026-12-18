@@ -22,7 +22,6 @@ from localflow.injector.win32_paste import (
     VK_V,
     Win32TextInjector,
     send_ctrl_c,
-    send_ctrl_insert,
     send_ctrl_v,
     should_prepend_space,
 )

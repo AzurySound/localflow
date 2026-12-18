@@ -1,5 +1,7 @@
 from __future__ import annotations
 
+from pathlib import Path
+
 import numpy as np
 
 from localflow.audio.loopback_recorder import resample_to_16k_mono

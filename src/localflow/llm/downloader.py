@@ -2,17 +2,17 @@
 
 from __future__ import annotations
 
-from collections.abc import Callable
-from dataclasses import dataclass
-from pathlib import Path
 import threading
 import time
 import zipfile
+from collections.abc import Callable
+from dataclasses import dataclass
+from pathlib import Path
 
 import httpx
 
-from localflow.i18n import tr
 from localflow import __version__
+from localflow.i18n import tr
 from localflow.llm.model_catalog import (
     DIARIZATION_MODEL_FILENAME,
     DIARIZATION_MODEL_URL,

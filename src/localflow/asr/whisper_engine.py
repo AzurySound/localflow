@@ -17,6 +17,13 @@ from localflow.audio.recorder import trim_edge_silence
 
 logger = logging.getLogger("localflow.asr")
 
+_CUDA_ERROR_MARKERS = ("cuda", "cublas", "cudnn", "curand", "cusparse", "cufft", "ctranslate2")
+
+
+def _is_cuda_runtime_error(exc: BaseException) -> bool:
+    msg = str(exc).lower()
+    return any(marker in msg for marker in _CUDA_ERROR_MARKERS)
+
 
 def _register_cuda_dll_directories() -> None:
     """Ensure CUDA 12 runtime DLLs (cublas64_12.dll, etc.) are discoverable on Windows."""
@@ -109,6 +116,7 @@ class WhisperEngine:
 
         self._lock = threading.Lock()
         self._model = None
+        self._model_source: str | None = None
         self._active_device = "unknown"
         self._active_compute_type = "unknown"
         self._last_error: str | None = None
@@ -137,7 +145,6 @@ class WhisperEngine:
     ) -> ASRStatus:
         """Load and warm up the Whisper model into memory (downloading into local data dir if needed)."""
         _register_cuda_dll_directories()
-        from faster_whisper import WhisperModel
         from localflow.llm.downloader import download_whisper_model, find_local_whisper_model_path
 
         local_dir = find_local_whisper_model_path(self.model_name)
@@ -151,42 +158,76 @@ class WhisperEngine:
         model_source = str(local_dir)
 
         with self._lock:
-            candidates: list[tuple[str, str]]
-            if self.requested_device == "auto":
-                ct = "float16" if self.requested_compute_type == "auto" else self.requested_compute_type
-                candidates = [("cuda", ct), ("cpu", "int8")]
-            else:
-                ct = self.requested_compute_type
-                if ct == "auto":
-                    ct = "float16" if self.requested_device == "cuda" else "int8"
-                candidates = [(self.requested_device, ct)]
+            self._model_source = model_source
+            return self._load_candidates_locked(model_source)
 
-            last_err: Exception | None = None
-            warmup_audio = np.zeros(3200, dtype=np.float32)  # 0.2s silence to verify CUDA kernels & DLLs
+    def _build_device_candidates(self, *, allow_cpu_fallback: bool = False) -> list[tuple[str, str]]:
+        if self.requested_device == "auto":
+            ct = "float16" if self.requested_compute_type == "auto" else self.requested_compute_type
+            return [("cuda", ct), ("cpu", "int8")]
+        ct = self.requested_compute_type
+        if ct == "auto":
+            ct = "float16" if self.requested_device == "cuda" else "int8"
+        candidates = [(self.requested_device, ct)]
+        if allow_cpu_fallback and self.requested_device != "cpu":
+            candidates.append(("cpu", "int8"))
+        return candidates
 
-            for dev, ct in candidates:
-                try:
-                    model = WhisperModel(
-                        model_source,
-                        device=dev,
-                        compute_type=ct,
-                        local_files_only=True,
-                    )
-                    # Run warm-up inference so missing cublas/cudnn DLLs fail here and fall back cleanly
-                    list(model.transcribe(warmup_audio, beam_size=1, vad_filter=False)[0])
-                    self._model = model
-                    self._active_device = dev
-                    self._active_compute_type = ct
-                    self._last_error = None
-                    logger.info("Loaded Whisper model=%s device=%s compute_type=%s", self.model_name, dev, ct)
-                    return self.status
-                except Exception as exc:
-                    logger.warning("Failed Whisper load/warmup on (%s, %s): %s", dev, ct, exc)
-                    last_err = exc
+    def _load_candidates_locked(
+        self,
+        model_source: str,
+        *,
+        allow_cpu_fallback: bool = False,
+    ) -> ASRStatus:
+        from faster_whisper import WhisperModel
 
-            self._model = None
-            self._last_error = str(last_err) if last_err else "Unknown ASR load error"
-            raise RuntimeError(f"Failed to load Whisper model '{self.model_name}': {self._last_error}")
+        candidates = self._build_device_candidates(allow_cpu_fallback=allow_cpu_fallback)
+        last_err: Exception | None = None
+        warmup_audio = np.zeros(3200, dtype=np.float32)  # 0.2s silence to verify CUDA kernels & DLLs
+
+        for dev, ct in candidates:
+            try:
+                model = WhisperModel(
+                    model_source,
+                    device=dev,
+                    compute_type=ct,
+                    local_files_only=True,
+                )
+                # Run warm-up inference so missing cublas/cudnn DLLs fail here and fall back cleanly
+                list(model.transcribe(warmup_audio, beam_size=1, vad_filter=False)[0])
+                self._model = model
+                self._model_source = model_source
+                self._active_device = dev
+                self._active_compute_type = ct
+                self._last_error = None
+                logger.info("Loaded Whisper model=%s device=%s compute_type=%s", self.model_name, dev, ct)
+                return self.status
+            except Exception as exc:
+                logger.warning("Failed Whisper load/warmup on (%s, %s): %s", dev, ct, exc)
+                last_err = exc
+
+        self._model = None
+        self._last_error = str(last_err) if last_err else "Unknown ASR load error"
+        raise RuntimeError(f"Failed to load Whisper model '{self.model_name}': {self._last_error}")
+
+    def _recover_from_cuda_error_locked(self) -> ASRStatus:
+        """Unload a broken CUDA Whisper instance and reload (with CPU fallback)."""
+        from localflow.llm.downloader import find_local_whisper_model_path
+
+        self._model = None
+        self._active_device = "unloaded"
+        self._active_compute_type = "unloaded"
+        gc.collect()
+
+        model_source = self._model_source
+        if not model_source:
+            local_dir = find_local_whisper_model_path(self.model_name)
+            if local_dir is None:
+                raise RuntimeError(f"Cannot recover Whisper model '{self.model_name}': local files not found")
+            model_source = str(local_dir)
+
+        _register_cuda_dll_directories()
+        return self._load_candidates_locked(model_source, allow_cpu_fallback=True)
 
     def unload(self) -> None:
         """Release the loaded model from GPU/RAM."""
@@ -262,6 +303,36 @@ class WhisperEngine:
             return ""
         return clean_whisper_hallucinations(raw_txt)
 
+    def _run_and_collect_locked(
+        self,
+        trimmed: np.ndarray,
+        effective_prompt: str,
+        *,
+        language: str | None = None,
+        beam_size: int | None = None,
+    ) -> list:
+        """Run transcription and materialize segments with 1-shot CUDA context recovery."""
+        for attempt in range(2):
+            if self._model is None:
+                raise RuntimeError("ASR model is not loaded yet.")
+            try:
+                segments_iter, info = self._run_model_transcribe(
+                    trimmed,
+                    effective_prompt,
+                    language=language,
+                    beam_size=beam_size,
+                )
+                segments = list(segments_iter)
+                self._record_detected_language(info)
+                return segments
+            except RuntimeError as exc:
+                if attempt == 0 and self._active_device == "cuda" and _is_cuda_runtime_error(exc):
+                    logger.warning("Whisper CUDA error during transcription (%s); attempting recovery", exc)
+                    self._recover_from_cuda_error_locked()
+                    continue
+                raise
+        raise RuntimeError("ASR transcription failed after CUDA recovery attempt.")
+
     def transcribe(
         self,
         audio: np.ndarray,
@@ -276,16 +347,13 @@ class WhisperEngine:
             return ""
 
         with self._lock:
-            if self._model is None:
-                raise RuntimeError("ASR model is not loaded yet.")
             effective_prompt = self.initial_prompt if initial_prompt is None else initial_prompt
-            segments, info = self._run_model_transcribe(
+            segments = self._run_and_collect_locked(
                 trimmed,
                 effective_prompt,
                 language=language,
                 beam_size=beam_size,
             )
-            self._record_detected_language(info)
             parts = [txt for seg in segments if (txt := self._filter_segment_text(seg))]
             return clean_whisper_hallucinations(" ".join(parts).strip())
 
@@ -313,11 +381,8 @@ class WhisperEngine:
         offset_sec = float(trim_start) / float(max(1, sample_rate))
 
         with self._lock:
-            if self._model is None:
-                raise RuntimeError("ASR model is not loaded yet.")
             effective_prompt = self.initial_prompt if initial_prompt is None else initial_prompt
-            segments, info = self._run_model_transcribe(trimmed, effective_prompt, language=language)
-            self._record_detected_language(info)
+            segments = self._run_and_collect_locked(trimmed, effective_prompt, language=language)
             result: list[TranscriptSegment] = []
             for seg in segments:
                 txt = self._filter_segment_text(seg)

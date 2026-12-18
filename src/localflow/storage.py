@@ -1,11 +1,11 @@
 from __future__ import annotations
 
-from contextlib import contextmanager
 import sqlite3
+from collections.abc import Iterator
+from contextlib import contextmanager
 from dataclasses import dataclass
-from datetime import datetime, timedelta, timezone
+from datetime import UTC, datetime, timedelta
 from pathlib import Path
-from typing import Iterator
 
 from localflow.config import get_app_data_dir
 
@@ -104,7 +104,7 @@ class HistoryStorage:
         dict_fixes: int = 0,
         style_profile: str = "",
     ) -> int:
-        created_at = datetime.now(timezone.utc).isoformat()
+        created_at = datetime.now(UTC).isoformat()
         with self._connect() as conn:
             cur = conn.execute(
                 """
@@ -242,8 +242,8 @@ class HistoryStorage:
         try:
             dt = datetime.fromisoformat(raw.replace("Z", "+00:00"))
             if dt.tzinfo is None:
-                return dt.replace(tzinfo=timezone.utc)
-            return dt.astimezone(timezone.utc)
+                return dt.replace(tzinfo=UTC)
+            return dt.astimezone(UTC)
         except Exception:
             return None
 
@@ -256,9 +256,9 @@ class HistoryStorage:
         if isinstance(cutoff_utc, str):
             cutoff_dt = self._parse_utc_timestamp(cutoff_utc)
         elif cutoff_utc.tzinfo is None:
-            cutoff_dt = cutoff_utc.replace(tzinfo=timezone.utc)
+            cutoff_dt = cutoff_utc.replace(tzinfo=UTC)
         else:
-            cutoff_dt = cutoff_utc.astimezone(timezone.utc)
+            cutoff_dt = cutoff_utc.astimezone(UTC)
         if cutoff_dt is None:
             return []
 
@@ -303,9 +303,9 @@ class HistoryStorage:
             delta = timedelta(hours=val)
         else:
             delta = timedelta(days=val)
-        ref_now = now if now is not None else datetime.now(timezone.utc)
+        ref_now = now if now is not None else datetime.now(UTC)
         if ref_now.tzinfo is None:
-            ref_now = ref_now.replace(tzinfo=timezone.utc)
+            ref_now = ref_now.replace(tzinfo=UTC)
         return ref_now - delta
 
     def count_auto_cleanup(

@@ -1,7 +1,7 @@
 from __future__ import annotations
 
-from datetime import date, datetime, timezone
 import sqlite3
+from datetime import UTC, date, datetime
 from pathlib import Path
 
 from PySide6.QtCore import Qt
@@ -10,7 +10,6 @@ from PySide6.QtGui import QPixmap
 from localflow.config import AppConfig
 from localflow.insights import compute_usage_insights, count_word_fixes
 from localflow.storage import HistoryStorage, TranscriptionEntry
-from localflow.ui.insights_page import InsightsPage
 from localflow.ui.settings_window import SettingsWindow
 
 
@@ -27,7 +26,7 @@ def test_compute_usage_insights_wpm_fixes_categories_and_streaks() -> None:
     entries = [
         TranscriptionEntry(
             id=1,
-            created_at=datetime(2026, 11, 20, 10, 0, tzinfo=timezone.utc).isoformat(),
+            created_at=datetime(2026, 11, 20, 10, 0, tzinfo=UTC).isoformat(),
             duration_sec=30.0,
             raw_text="ну типа привет как дела на работе сегодня вечером",
             final_text="Привет, как дела на работе сегодня вечером?",
@@ -40,7 +39,7 @@ def test_compute_usage_insights_wpm_fixes_categories_and_streaks() -> None:
         ),
         TranscriptionEntry(
             id=2,
-            created_at=datetime(2026, 11, 21, 14, 0, tzinfo=timezone.utc).isoformat(),
+            created_at=datetime(2026, 11, 21, 14, 0, tzinfo=UTC).isoformat(),
             duration_sec=20.0,
             raw_text="сделай рефакторинг курс в файле",
             final_text="Сделай рефакторинг курсор в файле.",
@@ -53,7 +52,7 @@ def test_compute_usage_insights_wpm_fixes_categories_and_streaks() -> None:
         ),
         TranscriptionEntry(
             id=3,
-            created_at=datetime(2026, 11, 22, 16, 0, tzinfo=timezone.utc).isoformat(),
+            created_at=datetime(2026, 11, 22, 16, 0, tzinfo=UTC).isoformat(),
             duration_sec=10.0,
             raw_text="переведи на английский",
             final_text="Translate to English please",

@@ -82,7 +82,7 @@ def test_meeting_side_window_live_bubbles_progress_and_close(qtbot, tmp_path: Pa
     storage = MeetingStorage(db_path=tmp_path / "meetings.db")
     m = storage.create_meeting(title="New note", audio_mode="dual", status="recording")
     spk_you = storage.ensure_speaker(m.id, "you", display_name="You", color_idx=0, is_self=True)
-    utt = storage.add_utterance(m.id, speaker_key="you", channel="mic", start_sec=0.5, end_sec=2.0, text="Committed bubble text")
+    storage.add_utterance(m.id, speaker_key="you", channel="mic", start_sec=0.5, end_sec=2.0, text="Committed bubble text")
 
     class _FakeLLM:
         def generate_text(self, system_prompt: str, user_prompt: str, **kwargs) -> str:
@@ -328,8 +328,8 @@ def test_speech_bubble_never_clips_multiline_text_on_resize(qtbot) -> None:
 
 
 def test_transcript_speaker_right_click_opens_menu_and_renames_across_utterances(qtbot, tmp_path: Path, monkeypatch) -> None:
-    from PySide6.QtCore import QPoint, Qt
-    from PySide6.QtWidgets import QApplication, QDialog, QInputDialog, QLabel, QMenu
+    from PySide6.QtCore import QPoint
+    from PySide6.QtWidgets import QApplication, QDialog, QInputDialog, QMenu
 
     storage = MeetingStorage(db_path=tmp_path / "meetings.db")
     m = storage.create_meeting(title="Rename Test", audio_mode="dual", status="ready")
@@ -475,7 +475,7 @@ def test_manual_summary_cta_card_and_hidden_workspace_deferral(qtbot, tmp_path: 
 
     storage = MeetingStorage(db_path=tmp_path / "meetings_cta.db")
     m = storage.create_meeting(title="Manual Summary Meeting", audio_mode="dual", status="ready")
-    spk_you = storage.ensure_speaker(m.id, "you", display_name="You", color_idx=0, is_self=True)
+    storage.ensure_speaker(m.id, "you", display_name="You", color_idx=0, is_self=True)
     storage.add_utterance(
         m.id,
         speaker_key="you",
@@ -544,6 +544,7 @@ def test_manual_summary_cta_card_and_hidden_workspace_deferral(qtbot, tmp_path: 
 
 def test_long_meeting_render_merge_resize_close_stays_fast(qtbot, tmp_path: Path) -> None:
     import time
+
     from PySide6.QtWidgets import QApplication
 
     storage = MeetingStorage(db_path=tmp_path / "long_perf.db")

@@ -5,10 +5,10 @@ from __future__ import annotations
 import ctypes
 import logging
 import math
-from enum import Enum
 import sys
 import threading
 import time
+from enum import StrEnum
 
 import numpy as np
 from PySide6.QtCore import QObject, QPoint, QRunnable, Qt, QThreadPool, QTimer, Signal
@@ -54,16 +54,15 @@ from localflow.llm.ollama_polisher import (
     should_bypass_llm,
     strip_long_dashes,
 )
-from localflow.storage import HistoryStorage
 from localflow.notetaker.session import MeetingSession
 from localflow.notetaker.storage import MeetingStorage
 from localflow.notetaker.summarizer import MeetingSummarizer
+from localflow.storage import HistoryStorage
 from localflow.styles import apply_style_postprocessing, resolve_style_profile, strip_final_period
 from localflow.ui.context_menu import (
     QuickMenuCallbacks,
     QuickMenuState,
     build_pill_menu,
-    build_quick_menu,
 )
 from localflow.ui.meeting_window import MeetingSideWindow, ShortMeetingModal
 from localflow.ui.overlay_pill import FloatingPillWidget
@@ -83,7 +82,7 @@ def _setup_logging() -> None:
     configure_logging()
 
 
-class AppState(str, Enum):
+class AppState(StrEnum):
     IDLE = "idle"
     RECORDING = "recording"
     TRANSCRIBING = "transcribing"
@@ -225,12 +224,15 @@ class LocalFlowController(QObject):
         )
         nt = self._settings.notetaker_tab
         mw = self._meeting_window.workspace
-        llm_getter = lambda: self._polisher if self._config.llm_enabled else None
-        lvl_getter = lambda: (
-            self._meeting_recorder.mic_level,
-            self._meeting_recorder.system_level,
-            self._meeting_recorder.elapsed_sec,
-        )
+        def llm_getter():
+            return self._polisher if self._config.llm_enabled else None
+
+        def lvl_getter():
+            return (
+                self._meeting_recorder.mic_level,
+                self._meeting_recorder.system_level,
+                self._meeting_recorder.elapsed_sec,
+            )
         nt.set_llm_factory(llm_getter)
         nt.set_level_provider(lvl_getter)
         mw.set_llm_factory(llm_getter)

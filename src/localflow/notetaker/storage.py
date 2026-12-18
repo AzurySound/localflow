@@ -2,15 +2,15 @@
 
 from __future__ import annotations
 
-from contextlib import contextmanager
-from dataclasses import dataclass
-from datetime import datetime, timezone
 import logging
-from pathlib import Path
 import re
 import sqlite3
 import time
-from typing import Iterator
+from collections.abc import Iterator
+from contextlib import contextmanager
+from dataclasses import dataclass
+from datetime import UTC, datetime
+from pathlib import Path
 
 from localflow.config import get_app_data_dir
 from localflow.diagnostics import log_slow_op
@@ -248,7 +248,7 @@ class MeetingStorage:
         status: str = "recording",
         created_at: str | None = None,
     ) -> MeetingRecord:
-        ts = created_at or datetime.now(timezone.utc).isoformat()
+        ts = created_at or datetime.now(UTC).isoformat()
         with self._connect() as conn:
             cur = conn.execute(
                 """

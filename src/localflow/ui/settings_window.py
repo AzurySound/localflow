@@ -2,13 +2,14 @@
 
 from __future__ import annotations
 
-from datetime import datetime
 import difflib
 import html
 import threading
+from datetime import datetime
+from pathlib import Path
 
-from PySide6.QtCore import QPointF, QRectF, QSize, Qt, Signal
-from PySide6.QtGui import QColor, QIcon, QKeySequence, QPainter, QPen, QPixmap, QShortcut
+from PySide6.QtCore import QRectF, QSize, Qt, Signal
+from PySide6.QtGui import QColor, QIcon, QKeySequence, QPainter, QPixmap, QShortcut
 from PySide6.QtWidgets import (
     QAbstractItemView,
     QApplication,
@@ -40,10 +41,8 @@ from PySide6.QtWidgets import (
 from localflow import __version__
 from localflow.audio.recorder import list_input_devices
 from localflow.audio.sound_fx import play_cue
-from localflow.diagnostics import get_log_path
 from localflow.config import (
     AppConfig,
-    DEFAULT_LLM_SYSTEM_PROMPT,
     apply_performance_profile,
     get_app_data_dir,
     get_default_llm_prompt,
@@ -51,6 +50,7 @@ from localflow.config import (
     is_portable_mode,
     save_config,
 )
+from localflow.diagnostics import get_log_path
 from localflow.i18n import (
     DEFAULT_LANGUAGE,
     LANGUAGE_CHOICE_ITEMS,
@@ -64,6 +64,7 @@ from localflow.llm.downloader import (
     DownloadProgress,
     download_embedded_llm_model,
 )
+from localflow.llm.embedded_polisher import EmbeddedLlamaPolisher
 from localflow.llm.model_catalog import (
     EMBEDDED_LLM_MODELS,
     RECOMMENDED_EMBEDDED_MODEL_ID,
@@ -74,11 +75,9 @@ from localflow.llm.model_catalog import (
     is_llama_runtime_installed,
     is_model_downloaded,
 )
-from localflow.llm.embedded_polisher import EmbeddedLlamaPolisher
 from localflow.llm.ollama_polisher import OllamaPolisher
-from localflow.storage import HistoryStorage
 from localflow.notetaker.storage import MeetingStorage
-from localflow.ui.notetaker_page import NotetakerPage
+from localflow.storage import HistoryStorage
 from localflow.styles import (
     DEFAULT_CATEGORY_STYLES,
     STYLE_PROFILES,
@@ -89,9 +88,9 @@ from localflow.styles import (
     is_builtin_style_instruction,
     parse_app_style_overrides,
 )
-from localflow.vocabulary import parse_vocabulary
 from localflow.ui.icons import render_icon
 from localflow.ui.insights_page import InsightsPage
+from localflow.ui.notetaker_page import NotetakerPage
 from localflow.ui.theme import (
     ResolvedTheme,
     apply_windows_titlebar_theme,
@@ -103,6 +102,7 @@ from localflow.ui.theme import (
     resolve_theme,
 )
 from localflow.ui.widgets import CheckmarkProxyStyle, DropdownCombo, FramelessWindowHelper
+from localflow.vocabulary import parse_vocabulary
 
 STYLE_CATEGORY_ROWS: tuple[tuple[str, str], ...] = (
     ("messenger", "style.cat.messenger"),

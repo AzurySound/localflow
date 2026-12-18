@@ -4,12 +4,12 @@ from __future__ import annotations
 
 import io
 import math
-from pathlib import Path
 import struct
 import tempfile
 import threading
 import wave
 import winsound
+from pathlib import Path
 
 _SAMPLE_RATE = 44100
 

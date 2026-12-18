@@ -2,15 +2,24 @@
 
 from __future__ import annotations
 
-from datetime import date
 import html
 import math
 import re
 import threading
-from typing import Callable
+from collections.abc import Callable
+from datetime import date
 
 from PySide6.QtCore import QEvent, QMimeData, QPoint, QRect, QRectF, QSize, Qt, QTimer, Signal
-from PySide6.QtGui import QColor, QCursor, QFont, QFontMetrics, QGuiApplication, QPainter, QPainterPath, QTextBlockFormat, QTextCursor
+from PySide6.QtGui import (
+    QColor,
+    QCursor,
+    QFont,
+    QFontMetrics,
+    QGuiApplication,
+    QPainter,
+    QTextBlockFormat,
+    QTextCursor,
+)
 from PySide6.QtWidgets import (
     QApplication,
     QCheckBox,
@@ -39,7 +48,6 @@ from localflow.i18n import DEFAULT_LANGUAGE, LanguageCode, normalize_language, t
 from localflow.llm.downloader import DownloadProgress, download_diarization_model
 from localflow.llm.model_catalog import find_diarization_model_path
 from localflow.notetaker.qa_engine import MeetingQAEngine, QAResult
-from localflow.notetaker.summarizer import format_summary_markdown
 from localflow.notetaker.storage import (
     MeetingActionItem,
     MeetingSpeaker,
@@ -47,6 +55,7 @@ from localflow.notetaker.storage import (
     MeetingUtterance,
     format_timestamp,
 )
+from localflow.notetaker.summarizer import format_summary_markdown
 from localflow.ui.icons import render_icon
 from localflow.ui.theme import (
     ResolvedTheme,

@@ -2,17 +2,17 @@
 
 from __future__ import annotations
 
-from collections.abc import Callable
 import ctypes
-from ctypes import wintypes
-from dataclasses import dataclass
 import logging
 import math
 import sys
 import threading
 import time
-from typing import Literal
 import uuid
+from collections.abc import Callable
+from ctypes import wintypes
+from dataclasses import dataclass
+from typing import Literal
 
 import numpy as np
 import sounddevice as sd
@@ -35,7 +35,7 @@ class _GUID(ctypes.Structure):
     ]
 
     @classmethod
-    def from_str(cls, raw: str) -> "_GUID":
+    def from_str(cls, raw: str) -> _GUID:
         return cls.from_buffer_copy(uuid.UUID(raw).bytes_le)
 
 

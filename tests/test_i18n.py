@@ -5,9 +5,9 @@ from pathlib import Path
 from PySide6.QtWidgets import QLabel
 
 from localflow.config import (
-    AppConfig,
     DEFAULT_LLM_SYSTEM_PROMPT_EN,
     DEFAULT_LLM_SYSTEM_PROMPT_RU,
+    AppConfig,
     create_first_run_config,
     load_config,
     save_config,

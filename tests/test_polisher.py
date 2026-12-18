@@ -5,6 +5,8 @@ import httpx
 
 from localflow.config import DEFAULT_LLM_SYSTEM_PROMPT
 from localflow.injector.window_context import classify_window
+from localflow.llm.base_polisher import BasePolisher
+from localflow.llm.embedded_polisher import EmbeddedLlamaPolisher
 from localflow.llm.ollama_polisher import OllamaPolisher, build_polish_system_prompt
 from localflow.vocabulary import parse_vocabulary
 
@@ -365,6 +367,76 @@ class TestOllamaPolisher(unittest.TestCase):
         with self.assertRaises(RuntimeError) as ctx2:
             polisher2.generate_text("sys", "bad prompt")
         self.assertIn("Ollama HTTP 400: bad payload", str(ctx2.exception))
+
+    def test_ollama_and_embedded_share_base_polisher_pipeline_parity(self) -> None:
+        from localflow.styles import STYLE_PROFILES
+
+        class _DummyServerMgr:
+            def ensure_started(self) -> str:
+                return "http://127.0.0.1:9999"
+
+            def touch_activity(self) -> None:
+                pass
+
+        ollama_payloads: list[dict] = []
+        embedded_payloads: list[dict] = []
+
+        def ollama_ok(request: httpx.Request) -> httpx.Response:
+            ollama_payloads.append(json.loads(request.content.decode("utf-8")))
+            return httpx.Response(200, json={"message": {"content": "Проверь курс."}})
+
+        def embedded_ok(request: httpx.Request) -> httpx.Response:
+            embedded_payloads.append(json.loads(request.content.decode("utf-8")))
+            return httpx.Response(
+                200,
+                json={"choices": [{"message": {"content": "Проверь курс."}, "finish_reason": "stop"}]},
+            )
+
+        ol = OllamaPolisher(
+            system_prompt="BASE",
+            vocabulary="курс -> курсор",
+            client=httpx.Client(transport=httpx.MockTransport(ollama_ok)),
+        )
+        em = EmbeddedLlamaPolisher(
+            system_prompt="BASE",
+            vocabulary="курс -> курсор",
+            server_manager=_DummyServerMgr(),  # type: ignore[arg-type]
+            client=httpx.Client(transport=httpx.MockTransport(embedded_ok)),
+        )
+        self.assertIsInstance(ol, BasePolisher)
+        self.assertIsInstance(em, BasePolisher)
+
+        # Short-prompt guard + vocabulary replacement parity on ai_prompt style
+        res_ol = ol.polish("Проверь курс", style_profile=STYLE_PROFILES["ai_prompt"])
+        res_em = em.polish("Проверь курс", style_profile=STYLE_PROFILES["ai_prompt"])
+        self.assertTrue(res_ol.used_llm and res_em.used_llm)
+        self.assertEqual(res_ol.text, res_em.text)
+        self.assertEqual(res_ol.text, "Проверь курсор")
+        self.assertNotIn("Оформляй plain-text список", ollama_payloads[0]["messages"][0]["content"])
+        self.assertNotIn("Оформляй plain-text список", embedded_payloads[0]["messages"][0]["content"])
+
+        # HTTP 400 error body extraction parity in generate_text()
+        ol_err = OllamaPolisher(
+            client=httpx.Client(
+                transport=httpx.MockTransport(
+                    lambda r: httpx.Response(400, json={"error": "context length exceeded"})
+                )
+            )
+        )
+        em_err = EmbeddedLlamaPolisher(
+            server_manager=_DummyServerMgr(),  # type: ignore[arg-type]
+            client=httpx.Client(
+                transport=httpx.MockTransport(
+                    lambda r: httpx.Response(400, json={"error": {"message": "context length exceeded"}})
+                )
+            ),
+        )
+        with self.assertRaises(RuntimeError) as c_ol:
+            ol_err.generate_text("sys", "user")
+        with self.assertRaises(RuntimeError) as c_em:
+            em_err.generate_text("sys", "user")
+        self.assertIn("Ollama HTTP 400: context length exceeded", str(c_ol.exception))
+        self.assertIn("llama-server HTTP 400: context length exceeded", str(c_em.exception))
 
 
 if __name__ == "__main__":

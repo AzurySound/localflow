@@ -1,6 +1,6 @@
 import tempfile
 import unittest
-from datetime import datetime, timedelta, timezone
+from datetime import UTC, datetime, timedelta
 from pathlib import Path
 
 from localflow.config import AppConfig
@@ -57,7 +57,7 @@ class TestHistoryStorage(unittest.TestCase):
         with tempfile.TemporaryDirectory() as tmp:
             db_path = Path(tmp) / "history.db"
             storage = HistoryStorage(db_path=db_path)
-            now = datetime(2026, 11, 23, 12, 0, 0, tzinfo=timezone.utc)
+            now = datetime(2026, 11, 23, 12, 0, 0, tzinfo=UTC)
 
             with storage._connect() as conn:
                 for offset, text in (
@@ -106,7 +106,7 @@ class TestHistoryStorage(unittest.TestCase):
 def test_history_ui_auto_delete_and_hard_delete_controls(qapp, tmp_path: Path, monkeypatch) -> None:
     monkeypatch.setattr("localflow.ui.settings_window.save_config", lambda cfg, path=None: None)
     storage = HistoryStorage(db_path=tmp_path / "history.db")
-    now = datetime.now(timezone.utc)
+    now = datetime.now(UTC)
     with storage._connect() as conn:
         for offset, text in (
             (timedelta(minutes=2), "Fresh entry"),

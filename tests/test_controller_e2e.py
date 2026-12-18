@@ -127,7 +127,7 @@ class _FakeAudioRecorder:
 
 
 class _FakeWhisperEngine:
-    instances: list["_FakeWhisperEngine"] = []
+    instances: list[_FakeWhisperEngine] = []
 
     def __init__(
         self,

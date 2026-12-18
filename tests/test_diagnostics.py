@@ -1,9 +1,9 @@
 from __future__ import annotations
 
 import logging
+import time
 from logging.handlers import RotatingFileHandler
 from pathlib import Path
-import time
 
 from localflow.diagnostics import (
     _HANDLER_ATTR,

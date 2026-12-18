@@ -219,10 +219,10 @@ def test_load_config_auto_migrates_legacy_default_prompts_but_preserves_custom(
     tmp_path: Path,
 ) -> None:
     from localflow.config import (
-        DEFAULT_LLM_SYSTEM_PROMPT,
-        DEFAULT_WHISPER_PROMPT,
         _LEGACY_LLM_SYSTEM_PROMPTS,
         _LEGACY_WHISPER_PROMPTS,
+        DEFAULT_LLM_SYSTEM_PROMPT,
+        DEFAULT_WHISPER_PROMPT,
     )
 
     legacy_path = tmp_path / "legacy_config.json"

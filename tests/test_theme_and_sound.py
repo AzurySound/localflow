@@ -1,9 +1,7 @@
 from __future__ import annotations
 
-from pathlib import Path
 import wave
-
-import pytest
+from pathlib import Path
 
 from localflow.audio import sound_fx
 from localflow.config import AppConfig, load_config, save_config

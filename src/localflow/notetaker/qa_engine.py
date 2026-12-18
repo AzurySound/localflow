@@ -2,13 +2,13 @@
 
 from __future__ import annotations
 
-from dataclasses import dataclass
 import re
+from dataclasses import dataclass
 
 from localflow.i18n import normalize_language
 from localflow.llm.ollama_polisher import strip_long_dashes
-from localflow.notetaker.summarizer import TextGenerator
 from localflow.notetaker.storage import MeetingRecord, MeetingStorage, format_timestamp
+from localflow.notetaker.summarizer import TextGenerator
 
 _CATCHUP_HEADER_RE = re.compile(
     r"^(?:обсудили|обсуждалось(?:\s+следующее)?|что\s+обсуждалось|discussed|topics\s+discussed|summary)\s*:?$",

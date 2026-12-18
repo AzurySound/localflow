@@ -2,12 +2,12 @@
 
 from __future__ import annotations
 
-from collections import deque
-from collections.abc import Callable
-from datetime import datetime, timezone
 import logging
 import threading
 import time
+from collections import deque
+from collections.abc import Callable
+from datetime import UTC, datetime
 
 import numpy as np
 
@@ -587,7 +587,7 @@ class MeetingSession:
         refine_sec = time.monotonic() - t_refine
 
         t_db = time.monotonic()
-        ended_at = datetime.now(timezone.utc).isoformat()
+        ended_at = datetime.now(UTC).isoformat()
         self.storage.update_meeting(
             meeting.id,
             ended_at=ended_at,

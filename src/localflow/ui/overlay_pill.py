@@ -4,8 +4,8 @@ from __future__ import annotations
 
 import ctypes
 import math
-from enum import Enum
-from typing import Callable
+from collections.abc import Callable
+from enum import StrEnum
 
 from PySide6.QtCore import QPoint, QPointF, QRect, QRectF, Qt, QTimer, Signal
 from PySide6.QtGui import (
@@ -150,7 +150,7 @@ class _PillTooltipPopup(QWidget):
             p.end()
 
 
-class PillMode(str, Enum):
+class PillMode(StrEnum):
     HIDDEN = "hidden"
     IDLE_BAR = "idle_bar"
     RECORDING = "recording"
@@ -389,7 +389,7 @@ class FloatingPillWidget(QWidget):
 
         if self._drag_offset is not None:
             old_pos = self.pos()
-            old_w, old_h = self.width(), self.height()
+            old_h = self.height()
             new_x = old_pos.x()
             new_y = old_pos.y() + (old_h - h)
             self.setFixedSize(w, h)
@@ -1188,13 +1188,13 @@ class FloatingPillWidget(QWidget):
 
         if is_light:
             cap_base = QColor(255, 255, 255, int(235 + 15 * t))
-            cap_hover = QColor(238, 238, 243, int(245))
+            cap_hover = QColor(238, 238, 243, 245)
             cap_border = QColor(24, 24, 27, int(42 * t + 18))
             fg_bright = QColor(24, 24, 27, max(40, content_alpha))
             circle_hover = QColor(24, 24, 27, 26)
         else:
             cap_base = QColor(22, 22, 26, int(230 + 20 * t))
-            cap_hover = QColor(48, 48, 54, int(245))
+            cap_hover = QColor(48, 48, 54, 245)
             cap_border = QColor(255, 255, 255, int(44 * t + 14))
             fg_bright = QColor(248, 250, 252, max(40, content_alpha))
             circle_hover = QColor(255, 255, 255, 42)

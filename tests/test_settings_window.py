@@ -196,7 +196,7 @@ def test_selective_single_and_multi_delete_history_entries(make_settings, monkey
     win = make_settings()
     assert win._history_list.selectionMode() == QAbstractItemView.SelectionMode.ExtendedSelection
 
-    id1 = win._storage.add_entry(
+    win._storage.add_entry(
         duration_sec=1.5,
         raw_text="первая запись",
         final_text="Первая запись",
@@ -212,7 +212,7 @@ def test_selective_single_and_multi_delete_history_entries(make_settings, monkey
         is_command=True,
         style_profile="command",
     )
-    id3 = win._storage.add_entry(
+    win._storage.add_entry(
         duration_sec=3.5,
         raw_text="третья запись",
         final_text="Третья запись",

@@ -2,39 +2,22 @@
 
 from __future__ import annotations
 
-from pathlib import Path
 import threading
+from pathlib import Path
 
 import httpx
 
-from localflow.injector.window_context import ActiveWindowContext
+from localflow.llm.base_polisher import BasePolisher, raise_for_http_error
 from localflow.llm.llama_server import LlamaServerManager
 from localflow.llm.model_catalog import (
     EMBEDDED_LLM_MODELS,
     find_llama_server_binary,
     get_model_path,
 )
-from localflow.llm.ollama_polisher import (
-    PolishResult,
-    _build_transform_system_prompt,
-    _normalize_vocabulary,
-    build_polish_system_prompt,
-    compute_polish_max_tokens,
-    format_polish_user_message,
-    strip_long_dashes,
-    strip_transcript_wrapper,
-    validate_polish_output,
-)
-from localflow.styles import (
-    DEFAULT_STYLE_INSTRUCTIONS,
-    StyleProfile,
-    apply_style_postprocessing,
-    strip_final_period,
-)
-from localflow.vocabulary import ParsedVocabulary, apply_vocabulary_replacements
+from localflow.vocabulary import ParsedVocabulary
 
 
-class EmbeddedLlamaPolisher:
+class EmbeddedLlamaPolisher(BasePolisher):
     """Drop-in polisher matching OllamaPolisher's API using local llama-server + GGUF."""
 
     def __init__(
@@ -53,27 +36,22 @@ class EmbeddedLlamaPolisher:
         server_manager: LlamaServerManager | None = None,
         client: httpx.Client | None = None,
     ) -> None:
+        super().__init__(
+            system_prompt=system_prompt,
+            timeout_sec=timeout_sec,
+            keep_alive=keep_alive,
+            num_ctx=num_ctx,
+            num_gpu=num_gpu,
+            vocabulary=vocabulary,
+            lang=lang,
+            client=client,
+        )
         self.model_id = model_id
         self.custom_model_path = custom_model_path
-        self.system_prompt = system_prompt
-        self.timeout_sec = timeout_sec
-        self.keep_alive = keep_alive
-        self.num_ctx = max(2048, int(num_ctx))
-        self.num_gpu = num_gpu
-        self.vocabulary = _normalize_vocabulary(vocabulary)
-        self.lang = lang
         self._base_dir = base_dir
         self._lock = threading.Lock()
-        self._warmup_lock = threading.Lock()
-        self._warming = False
         self._manager = server_manager
         self._owns_manager = server_manager is None
-        self._owns_client = client is None
-        self._client = (
-            client
-            if client is not None
-            else httpx.Client(timeout=self.timeout_sec, trust_env=False)
-        )
 
     def _get_or_create_manager(self) -> LlamaServerManager:
         with self._lock:
@@ -132,11 +110,7 @@ class EmbeddedLlamaPolisher:
             self._manager = None
         if mgr is not None and self._owns_manager:
             mgr.close()
-        if self._owns_client:
-            try:
-                self._client.close()
-            except Exception:
-                pass
+        super().close()
 
     def _chat_completion_with_meta(
         self,
@@ -145,6 +119,7 @@ class EmbeddedLlamaPolisher:
         user_content: str,
         temperature: float,
         max_tokens: int,
+        timeout: float | None = None,
     ) -> tuple[str, str | None]:
         mgr = self._get_or_create_manager()
         base_url = mgr.ensure_started()
@@ -160,8 +135,11 @@ class EmbeddedLlamaPolisher:
                     {"role": "user", "content": user_content},
                 ],
             }
-            resp = self._client.post(f"{base_url}/v1/chat/completions", json=payload)
-            resp.raise_for_status()
+            post_kwargs: dict[str, object] = {"json": payload}
+            if timeout is not None:
+                post_kwargs["timeout"] = timeout
+            resp = self._client.post(f"{base_url}/v1/chat/completions", **post_kwargs)  # type: ignore[arg-type]
+            raise_for_http_error(resp, provider="llama-server")
             data = resp.json()
             choices = data.get("choices") if isinstance(data, dict) else None
             if not isinstance(choices, list) or not choices:
@@ -177,168 +155,21 @@ class EmbeddedLlamaPolisher:
         finally:
             mgr.touch_activity()
 
-    def _chat_completion(
+    def _complete_chat(
         self,
         *,
         system_content: str,
         user_content: str,
         temperature: float,
         max_tokens: int,
-    ) -> str:
-        content, _finish_reason = self._chat_completion_with_meta(
+        raw_text: str | None = None,
+        min_num_ctx: int | None = None,
+        timeout: float | None = None,
+    ) -> tuple[str, str | None]:
+        return self._chat_completion_with_meta(
             system_content=system_content,
             user_content=user_content,
             temperature=temperature,
             max_tokens=max_tokens,
+            timeout=timeout,
         )
-        return content
-
-    def polish(
-        self,
-        raw_text: str,
-        *,
-        window_context: ActiveWindowContext | str | None = None,
-        style_profile: StyleProfile | None = None,
-    ) -> PolishResult:
-        stripped = raw_text.strip()
-        if not stripped:
-            return PolishResult(text="", used_llm=False)
-
-        prepared_text = (
-            apply_vocabulary_replacements(stripped, self.vocabulary.replacements)
-            if self.vocabulary.replacements
-            else stripped
-        )
-        if style_profile is not None and not style_profile.use_llm:
-            return PolishResult(
-                text=apply_style_postprocessing(prepared_text, style_profile),
-                used_llm=False,
-            )
-
-        effective_style = style_profile
-        is_short_prompt_guard = (
-            style_profile is not None
-            and style_profile.key == "ai_prompt"
-            and len(prepared_text.split()) <= 2
-        )
-        if is_short_prompt_guard and style_profile is not None:
-            effective_style = StyleProfile(
-                key=style_profile.key,
-                label=style_profile.label,
-                pill_label=style_profile.pill_label,
-                use_llm=style_profile.use_llm,
-                temperature=style_profile.temperature,
-                strip_trailing_period=style_profile.strip_trailing_period,
-                instruction=DEFAULT_STYLE_INSTRUCTIONS["default"],
-            )
-
-        system_content = build_polish_system_prompt(
-            self.system_prompt,
-            window_context=window_context,
-            vocabulary=self.vocabulary,
-            style_profile=effective_style,
-            lang=self.lang,
-            text_len=len(prepared_text),
-        )
-        temperature = effective_style.temperature if effective_style is not None else 0.05
-        is_ai_prompt_budget = (
-            effective_style is not None
-            and effective_style.key == "ai_prompt"
-            and not is_short_prompt_guard
-        )
-        max_tokens = compute_polish_max_tokens(
-            len(prepared_text), is_ai_prompt=is_ai_prompt_budget
-        )
-
-        try:
-            raw_content, finish_reason = self._chat_completion_with_meta(
-                system_content=system_content,
-                user_content=format_polish_user_message(prepared_text),
-                temperature=temperature,
-                max_tokens=max_tokens,
-            )
-            content = strip_transcript_wrapper(raw_content)
-            if not content:
-                return PolishResult(text=prepared_text, used_llm=False, error="Empty LLM response")
-            leak_err = validate_polish_output(
-                content,
-                prepared_text,
-                finish_reason=finish_reason,
-                style_key=effective_style.key if effective_style is not None else None,
-            )
-            if leak_err is not None:
-                return PolishResult(text=prepared_text, used_llm=False, error=leak_err)
-            if self.vocabulary.replacements:
-                replaced = apply_vocabulary_replacements(
-                    content, self.vocabulary.replacements
-                ).strip()
-                if replaced:
-                    content = replaced
-            if effective_style is not None:
-                content = apply_style_postprocessing(content, effective_style)
-            else:
-                content = strip_final_period(content)
-            content = strip_long_dashes(content)
-            return PolishResult(text=content, used_llm=True)
-        except Exception as exc:
-            return PolishResult(text=prepared_text, used_llm=False, error=str(exc))
-
-    def transform_selection(
-        self,
-        selected_text: str,
-        command: str,
-        *,
-        window_context: ActiveWindowContext | str | None = None,
-    ) -> PolishResult:
-        if not selected_text.strip():
-            return PolishResult(text="", used_llm=False, error="Empty selected text")
-
-        clean_command = command.strip()
-        if not clean_command:
-            return PolishResult(text="", used_llm=False, error="Empty command")
-
-        max_tokens = max(256, min(2048, len(selected_text) * 3))
-        system_content = _build_transform_system_prompt(
-            window_context=window_context,
-            vocabulary=self.vocabulary,
-            lang=self.lang,
-        )
-        user_content = (
-            f"<selected_text>\n{selected_text}\n</selected_text>\n\n"
-            f"<command>\n{clean_command}\n</command>"
-        )
-
-        try:
-            raw_content = self._chat_completion(
-                system_content=system_content,
-                user_content=user_content,
-                temperature=0.05,
-                max_tokens=max_tokens,
-            )
-            if not raw_content.strip():
-                return PolishResult(text="", used_llm=False, error="Empty LLM response")
-            if "\n" in raw_content or selected_text[:1] in {" ", "\t"}:
-                content = raw_content.strip("\r\n")
-            else:
-                content = raw_content.strip()
-            content = strip_long_dashes(content)
-            return PolishResult(text=content, used_llm=True)
-        except Exception as exc:
-            return PolishResult(text="", used_llm=False, error=str(exc))
-
-    def generate_text(
-        self,
-        system_prompt: str,
-        user_prompt: str,
-        *,
-        temperature: float = 0.2,
-        max_tokens: int = 1200,
-    ) -> str:
-        """Run a general-purpose chat completion (for Notetaker summary & Q&A)."""
-        content = self._chat_completion(
-            system_content=system_prompt,
-            user_content=user_prompt,
-            temperature=temperature,
-            max_tokens=max_tokens,
-        )
-        return strip_long_dashes(content.strip())
