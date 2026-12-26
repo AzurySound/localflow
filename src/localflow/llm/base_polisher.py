@@ -9,6 +9,7 @@ from typing import cast
 
 import httpx
 
+from localflow.config import is_builtin_llm_prompt
 from localflow.injector.window_context import (
     ActiveWindowContext,
     WindowCategory,
@@ -16,6 +17,8 @@ from localflow.injector.window_context import (
     format_window_context_line,
 )
 from localflow.styles import (
+    AI_PROMPT_FEW_SHOT_EXAMPLES,
+    BASE_CLEANUP_FEW_SHOT_EXAMPLES,
     DEFAULT_STYLE_INSTRUCTIONS,
     StyleProfile,
     apply_style_postprocessing,
@@ -96,6 +99,20 @@ def format_polish_user_message(text: str) -> str:
     return f"<transcript>\n{text}\n</transcript>"
 
 
+def build_chat_messages(
+    system_content: str,
+    user_content: str,
+    few_shot_examples: tuple[tuple[str, str], ...] = (),
+) -> list[dict[str, str]]:
+    """Build OpenAI/Ollama-style chat messages with optional multi-turn few-shot pairs."""
+    messages: list[dict[str, str]] = [{"role": "system", "content": system_content}]
+    for shot_user, shot_assistant in few_shot_examples:
+        messages.append({"role": "user", "content": shot_user})
+        messages.append({"role": "assistant", "content": shot_assistant})
+    messages.append({"role": "user", "content": user_content})
+    return messages
+
+
 _LONG_DASH_CHARS = "—–―‒"
 _COMMA_LONG_DASH_RE = re.compile(r",\s*[—–―‒]\s*")
 _DIGIT_LONG_DASH_RE = re.compile(r"(?<=\d)[—–―‒](?=\d)")
@@ -124,10 +141,20 @@ def strip_transcript_wrapper(content: str) -> str:
 
 _BYPASS_CUE_RE = re.compile(
     r"(?:^|\b)(?:"
-    r"ну|типа|короче|в\s+общем|как\s+его|как\s+бы|то\s+есть|ой\s+нет|точнее|вернее|"
-    r"ээ+|мм+|um+|uh+|erm+|like|you\s+know|i\s+mean|actually"
+    r"ну|типа|короче|в\s+общем|как\s+его|как\s+бы|то\s+есть|ой|ой\s+нет|а\s+нет|блин|стоп|подожди|хотя|точнее|вернее|"
+    r"ээ+|мм+|um+|uh+|erm+|like|you\s+know|i\s+mean|actually|sorry|wait"
     r")(?:\b|$)",
     re.IGNORECASE,
+)
+
+_REPEATED_WORD_RE = re.compile(r"\b(\w{2,})[\s,.]+\1\b", re.IGNORECASE | re.UNICODE)
+
+_RETRACTION_CUE_RE = re.compile(
+    r"(?:^|\b)(?:"
+    r"ой\s+нет|хотя\s+нет|а\s+нет|короче\s+нет|забудь|отбой|или\s+точнее|точнее|вернее|"
+    r"wait\s+no|actually|never\s+mind|scratch\s+that"
+    r")(?:\b|$)",
+    re.IGNORECASE | re.UNICODE,
 )
 
 _BYPASS_BLOCK_RE = re.compile(
@@ -153,7 +180,11 @@ def should_bypass_llm(text: str, style_profile: StyleProfile | None = None) -> b
         return False
     if "..." in stripped or "…" in stripped:
         return False
-    if _BYPASS_CUE_RE.search(stripped) or _BYPASS_BLOCK_RE.search(stripped):
+    if (
+        _BYPASS_CUE_RE.search(stripped)
+        or _BYPASS_BLOCK_RE.search(stripped)
+        or _REPEATED_WORD_RE.search(stripped)
+    ):
         return False
     return True
 
@@ -192,7 +223,8 @@ def validate_polish_output(
             return f"LLM output leaked system prompt ({marker})"
 
     src_len = len(prepared_text.strip())
-    min_ratio = 0.25 if style_key == "ai_prompt" else 0.45
+    has_retraction = bool(_RETRACTION_CUE_RE.search(prepared_text))
+    min_ratio = 0.25 if (style_key == "ai_prompt" or has_retraction) else 0.45
     if src_len >= 80 and len(content.strip()) < src_len * min_ratio:
         return "LLM output unexpectedly truncated input text"
 
@@ -307,6 +339,30 @@ def build_polish_system_prompt(
     return "\n\n".join(parts)
 
 
+_TRANSFORM_WRAPPER_RE = re.compile(
+    r"^\s*<(selected_text|result|output)>\s*(.*?)\s*</\1>\s*$",
+    re.DOTALL | re.IGNORECASE,
+)
+_TRANSLATE_CMD_RE = re.compile(
+    r"(?:\btranslate\b|\bперевед\w*|\bна\s+\w+\s+язык\w*|"
+    r"^(?:english|russian|german|french|spanish|armenian|italian|chinese|japanese|"
+    r"английск\w*|русск\w*|немецк\w*|французск\w*|испанск\w*|армянск\w*|итальянск\w*|китайск\w*|японск\w*)[.!?\s]*$)",
+    re.IGNORECASE | re.UNICODE,
+)
+
+
+def strip_transform_wrapper(content: str) -> str:
+    """Remove accidental <selected_text>/<result>/<output> wrapper tags echoed by small models."""
+    match = _TRANSFORM_WRAPPER_RE.match(content)
+    if match:
+        return match.group(2)
+    return content
+
+
+def _is_translation_command(command: str) -> bool:
+    return bool(_TRANSLATE_CMD_RE.search((command or "").strip()))
+
+
 def _build_transform_system_prompt(
     *,
     window_context: ActiveWindowContext | str | None = None,
@@ -401,6 +457,7 @@ class BasePolisher:
         raw_text: str | None = None,
         min_num_ctx: int | None = None,
         timeout: float | None = None,
+        few_shot_examples: tuple[tuple[str, str], ...] = (),
     ) -> tuple[str, str | None]:
         """Backend-specific chat completion returning (raw_content, finish_reason)."""
         raise NotImplementedError
@@ -453,6 +510,22 @@ class BasePolisher:
             lang=self.lang,
             text_len=len(prepared_text),
         )
+        use_standalone_ai_prompt = (
+            effective_style is not None
+            and effective_style.key == "ai_prompt"
+            and not is_short_prompt_guard
+            and is_builtin_style_instruction("ai_prompt", effective_style.instruction)
+        )
+        if use_standalone_ai_prompt:
+            few_shot_examples = AI_PROMPT_FEW_SHOT_EXAMPLES
+        elif (
+            not is_short_prompt_guard
+            and bool(self.system_prompt.strip())
+            and is_builtin_llm_prompt(self.system_prompt)
+        ):
+            few_shot_examples = BASE_CLEANUP_FEW_SHOT_EXAMPLES
+        else:
+            few_shot_examples = ()
         temperature = effective_style.temperature if effective_style is not None else 0.05
         is_ai_prompt_budget = (
             effective_style is not None
@@ -470,6 +543,7 @@ class BasePolisher:
                 temperature=temperature,
                 max_tokens=max_tokens,
                 raw_text=prepared_text,
+                few_shot_examples=few_shot_examples,
             )
             content = strip_transcript_wrapper(raw_content)
             if not content:
@@ -524,19 +598,36 @@ class BasePolisher:
         )
 
         try:
-            raw_content, _finish_reason = self._complete_chat(
+            raw_content, finish_reason = self._complete_chat(
                 system_content=system_content,
                 user_content=user_content,
                 temperature=0.05,
                 max_tokens=max_tokens,
             )
-            if not raw_content.strip():
+            if finish_reason == "length":
+                return PolishResult(
+                    text="",
+                    used_llm=False,
+                    error="LLM output truncated (finish_reason=length)",
+                )
+            unwrapped = strip_transform_wrapper(raw_content)
+            if not unwrapped.strip():
                 return PolishResult(text="", used_llm=False, error="Empty LLM response")
-            if "\n" in raw_content or selected_text[:1] in {" ", "\t"}:
-                content = raw_content.strip("\r\n")
+            if "\n" in unwrapped or selected_text[:1] in {" ", "\t"}:
+                content = unwrapped.strip("\r\n")
             else:
-                content = raw_content.strip()
+                content = unwrapped.strip()
             content = strip_long_dashes(content)
+            if (
+                _is_translation_command(clean_command)
+                and len(selected_text.strip()) >= 12
+                and content.strip().casefold() == selected_text.strip().casefold()
+            ):
+                return PolishResult(
+                    text="",
+                    used_llm=False,
+                    error="LLM returned unchanged text for translation command",
+                )
             return PolishResult(text=content, used_llm=True)
         except Exception as exc:
             return PolishResult(text="", used_llm=False, error=str(exc))

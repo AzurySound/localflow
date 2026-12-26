@@ -121,6 +121,11 @@ class WhisperEngine:
         self._active_compute_type = "unknown"
         self._last_error: str | None = None
         self._last_detected_language: tuple[str, float] | None = None
+        self._cuda_fallback_active: bool = False
+
+    @property
+    def cuda_fallback_active(self) -> bool:
+        return self._cuda_fallback_active
 
     @property
     def last_detected_language(self) -> tuple[str, float] | None:
@@ -227,7 +232,17 @@ class WhisperEngine:
             model_source = str(local_dir)
 
         _register_cuda_dll_directories()
-        return self._load_candidates_locked(model_source, allow_cpu_fallback=True)
+        status = self._load_candidates_locked(model_source, allow_cpu_fallback=True)
+        if status.device == "cpu" and self.requested_device != "cpu":
+            if not self._cuda_fallback_active:
+                self._cuda_fallback_active = True
+                logger.warning(
+                    "Whisper fell back to CPU (%s) after CUDA error; restart app or reload model to retry GPU",
+                    status.compute_type,
+                )
+        else:
+            self._cuda_fallback_active = False
+        return status
 
     def unload(self) -> None:
         """Release the loaded model from GPU/RAM."""

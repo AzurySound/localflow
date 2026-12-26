@@ -142,6 +142,11 @@ class GlobalHotkeyListener(QObject):
             self._swallow_next_capslock_up = False
             self._detector.reset()
 
+    def reinstall_hook(self) -> None:
+        """Stop and restart the WH_KEYBOARD_LL hook thread (recovers from OS unhook/sleep)."""
+        self.stop()
+        self.start()
+
     def _handle_key_event(
         self,
         w_param: int,

@@ -174,7 +174,7 @@ def test_polisher_uses_style_profile_and_skips_http_for_raw() -> None:
     assert "вайбкожу" in user_msg
     assert captured_payloads[0]["options"]["temperature"] == pytest.approx(0.05)
 
-    # 2. ai_prompt uses standalone plain-text system prompt, temperature=0.12, and strips final period
+    # 2. ai_prompt uses standalone plain-text system prompt, temperature=0.05, and strips final period
     ai_ctx = classify_window("chrome.exe", "ChatGPT - Google Chrome")
     prompt_prof = resolve_style_profile(ai_ctx)
     res_ai = polisher.polish(
@@ -184,7 +184,7 @@ def test_polisher_uses_style_profile_and_skips_http_for_raw() -> None:
     )
     assert res_ai.used_llm is True
     assert res_ai.text == "Ок, погнали"
-    assert captured_payloads[1]["options"]["temperature"] == pytest.approx(0.12)
+    assert captured_payloads[1]["options"]["temperature"] == pytest.approx(0.05)
     assert captured_payloads[1]["options"]["num_predict"] >= 256
     assert "NEVER use markdown bold" in captured_payloads[1]["messages"][0]["content"]
 
@@ -224,6 +224,7 @@ def test_load_config_auto_migrates_legacy_default_prompts_but_preserves_custom(
         DEFAULT_LLM_SYSTEM_PROMPT,
         DEFAULT_WHISPER_PROMPT,
     )
+    from localflow.styles import _LEGACY_STYLE_INSTRUCTIONS
 
     legacy_path = tmp_path / "legacy_config.json"
     legacy_path.write_text(
@@ -231,6 +232,10 @@ def test_load_config_auto_migrates_legacy_default_prompts_but_preserves_custom(
             {
                 "llm_system_prompt": next(iter(_LEGACY_LLM_SYSTEM_PROMPTS)),
                 "whisper_initial_prompt": next(iter(_LEGACY_WHISPER_PROMPTS)),
+                "style_custom_instructions": {
+                    "ai_prompt": next(iter(_LEGACY_STYLE_INSTRUCTIONS["ai_prompt"])),
+                    "messenger_alive": next(iter(_LEGACY_STYLE_INSTRUCTIONS["messenger_alive"])),
+                },
             },
             ensure_ascii=False,
         ),
@@ -239,6 +244,7 @@ def test_load_config_auto_migrates_legacy_default_prompts_but_preserves_custom(
     migrated = load_config(legacy_path)
     assert migrated.llm_system_prompt == DEFAULT_LLM_SYSTEM_PROMPT
     assert migrated.whisper_initial_prompt == DEFAULT_WHISPER_PROMPT
+    assert migrated.style_custom_instructions == {}
 
     custom_path = tmp_path / "custom_config.json"
     custom_path.write_text(
@@ -246,6 +252,10 @@ def test_load_config_auto_migrates_legacy_default_prompts_but_preserves_custom(
             {
                 "llm_system_prompt": "Мой персональный промпт",
                 "whisper_initial_prompt": "Мой персональный Whisper промпт",
+                "style_custom_instructions": {
+                    "messenger_alive": "Мой кастомный стиль.",
+                    "ai_prompt": next(iter(_LEGACY_STYLE_INSTRUCTIONS["ai_prompt"])),
+                },
             },
             ensure_ascii=False,
         ),
@@ -254,6 +264,7 @@ def test_load_config_auto_migrates_legacy_default_prompts_but_preserves_custom(
     kept = load_config(custom_path)
     assert kept.llm_system_prompt == "Мой персональный промпт"
     assert kept.whisper_initial_prompt == "Мой персональный Whisper промпт"
+    assert kept.style_custom_instructions == {"messenger_alive": "Мой кастомный стиль."}
 
 
 def test_history_storage_migrates_legacy_db_and_stores_style_profile(tmp_path: Path) -> None:

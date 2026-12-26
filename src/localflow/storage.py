@@ -30,7 +30,7 @@ class TranscriptionEntry:
 class HistoryStorage:
     """SQLite storage for voice dictations and local usage insights."""
 
-    def __init__(self, db_path: Path | None = None, max_entries: int = 2000) -> None:
+    def __init__(self, db_path: Path | None = None, max_entries: int = 25000) -> None:
         self.db_path = db_path or (get_app_data_dir() / "history.db")
         self.max_entries = max(10, max_entries)
         self.db_path.parent.mkdir(parents=True, exist_ok=True)

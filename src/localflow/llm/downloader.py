@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import os
 import threading
 import time
 import zipfile
@@ -310,8 +311,11 @@ _WHISPER_FALLBACK_REPOS: dict[str, str] = {
     "small.en": "Systran/faster-whisper-small.en",
     "medium": "Systran/faster-whisper-medium",
     "medium.en": "Systran/faster-whisper-medium.en",
+    "large-v1": "Systran/faster-whisper-large-v1",
     "large-v2": "Systran/faster-whisper-large-v2",
     "large-v3": "Systran/faster-whisper-large-v3",
+    "distil-large-v2": "Systran/faster-distil-whisper-large-v2",
+    "distil-large-v3": "Systran/faster-distil-whisper-large-v3",
     "large-v3-turbo": "mobiuslabsgmbh/faster-whisper-large-v3-turbo",
     "turbo": "mobiuslabsgmbh/faster-whisper-large-v3-turbo",
 }
@@ -326,6 +330,8 @@ def resolve_whisper_repo_id(model_name: str) -> str:
     cleaned = (model_name or "").strip()
     if "/" in cleaned:
         return cleaned
+    if cleaned in _WHISPER_FALLBACK_REPOS:
+        return _WHISPER_FALLBACK_REPOS[cleaned]
     try:
         import faster_whisper.utils as fw_utils
 
@@ -334,9 +340,47 @@ def resolve_whisper_repo_id(model_name: str) -> str:
             return str(repo)
     except Exception:
         pass
-    if cleaned in _WHISPER_FALLBACK_REPOS:
-        return _WHISPER_FALLBACK_REPOS[cleaned]
     raise ValueError(f"Unknown Whisper model: {model_name!r}")
+
+
+def _find_hf_cached_whisper_dir(model_name: str) -> Path | None:
+    """Inspect local Hugging Face hub cache without importing faster_whisper/ctranslate2."""
+    try:
+        repo_id = resolve_whisper_repo_id(model_name)
+    except ValueError:
+        return None
+    cache_roots: list[Path] = []
+    for env_key in ("HF_HUB_CACHE", "HUGGINGFACE_HUB_CACHE"):
+        raw = (os.environ.get(env_key) or "").strip()
+        if raw:
+            cache_roots.append(Path(raw))
+    hf_home = (os.environ.get("HF_HOME") or "").strip()
+    if hf_home:
+        cache_roots.append(Path(hf_home) / "hub")
+    cache_roots.append(Path.home() / ".cache" / "huggingface" / "hub")
+
+    repo_folder = f"models--{repo_id.replace('/', '--')}"
+    seen: set[Path] = set()
+    for root in cache_roots:
+        if root in seen:
+            continue
+        seen.add(root)
+        snapshots_dir = root / repo_folder / "snapshots"
+        if not snapshots_dir.is_dir():
+            continue
+        try:
+            candidates = sorted(
+                (p for p in snapshots_dir.iterdir() if p.is_dir()),
+                key=lambda p: p.stat().st_mtime,
+                reverse=True,
+            )
+        except OSError:
+            continue
+        for snap in candidates:
+            model_bin = snap / "model.bin"
+            if model_bin.is_file():
+                return snap
+    return None
 
 
 def get_whisper_model_dir(model_name: str, base_dir: Path | None = None) -> Path:
@@ -373,15 +417,9 @@ def find_local_whisper_model_path(
 
     use_global = (not is_portable_mode()) if allow_global_cache is None else bool(allow_global_cache)
     if use_global and base_dir is None:
-        try:
-            from faster_whisper.utils import download_model as fw_download_model
-
-            cached = fw_download_model(model_name, local_files_only=True)
-            cached_path = Path(cached)
-            if cached_path.is_dir() and (cached_path / "model.bin").is_file():
-                return cached_path
-        except Exception:
-            pass
+        cached = _find_hf_cached_whisper_dir(model_name)
+        if cached is not None:
+            return cached
     return None
 
 
@@ -514,3 +552,30 @@ def download_diarization_model(
         cancel_event=cancel_event,
         client=client,
     )
+
+
+def get_models_disk_usage(base_dir: Path | None = None) -> tuple[int, list[Path]]:
+    """Return (total_bytes, gguf_files) across local LLM and Whisper model directories."""
+    from localflow.config import get_app_data_dir, get_whisper_models_dir
+
+    root = base_dir or get_app_data_dir()
+    llm_dir = root / "models" / "llm"
+    whisper_dir = get_whisper_models_dir(root)
+    total_bytes = 0
+    gguf_files: list[Path] = []
+    if llm_dir.is_dir():
+        for f in sorted(llm_dir.rglob("*.gguf")):
+            if f.is_file():
+                gguf_files.append(f)
+                try:
+                    total_bytes += f.stat().st_size
+                except OSError:
+                    pass
+    if whisper_dir.is_dir():
+        for f in whisper_dir.rglob("*"):
+            if f.is_file():
+                try:
+                    total_bytes += f.stat().st_size
+                except OSError:
+                    pass
+    return total_bytes, gguf_files

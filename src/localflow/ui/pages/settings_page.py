@@ -8,11 +8,13 @@ from pathlib import Path
 
 from PySide6.QtCore import Qt
 from PySide6.QtWidgets import (
+    QApplication,
     QCheckBox,
     QFileDialog,
     QHBoxLayout,
     QLabel,
     QLineEdit,
+    QMessageBox,
     QProgressBar,
     QPushButton,
     QSizePolicy,
@@ -24,7 +26,7 @@ from shiboken6 import isValid
 from localflow.audio.recorder import list_input_devices
 from localflow.audio.sound_fx import play_cue
 from localflow.config import apply_performance_profile, get_app_data_dir, is_portable_mode
-from localflow.diagnostics import get_log_path
+from localflow.diagnostics import build_diagnostics_summary, get_log_path
 from localflow.i18n import (
     DEFAULT_LANGUAGE,
     LANGUAGE_CHOICE_ITEMS,
@@ -34,6 +36,7 @@ from localflow.llm.downloader import (
     DownloadCancelledError,
     DownloadProgress,
     download_embedded_llm_model,
+    get_models_disk_usage,
 )
 from localflow.llm.model_catalog import (
     EMBEDDED_LLM_MODELS,
@@ -486,11 +489,92 @@ class _SettingsTabMixin:
             lambda: self._open_file_or_dir(get_log_path(), get_app_data_dir())
         )
         log_row.addWidget(self._open_log_btn)
+
+        self._copy_diag_btn = QPushButton(tr("settings.copy_diagnostics", self._lang))
+        self._copy_diag_btn.setObjectName("secondary")
+        self._copy_diag_btn.setSizePolicy(QSizePolicy.Policy.Fixed, QSizePolicy.Policy.Fixed)
+        self._copy_diag_btn.setCursor(Qt.CursorShape.PointingHandCursor)
+        self._bind_text(self._copy_diag_btn, "settings.copy_diagnostics")
+        self._copy_diag_btn.clicked.connect(self._copy_diagnostics_clicked)
+        log_row.addWidget(self._copy_diag_btn)
         self._add_form_row(storage_form, "settings.log_file_lbl", log_row)
+
+        models_disk_row = QHBoxLayout()
+        models_disk_row.setSpacing(8)
+        self._models_disk_lbl = QLabel("")
+        self._models_disk_lbl.setObjectName("mutedMeta")
+        self._models_disk_lbl.setMinimumWidth(0)
+        self._models_disk_lbl.setWordWrap(True)
+        models_disk_row.addWidget(self._models_disk_lbl, stretch=1)
+
+        self._clean_gguf_btn = QPushButton(tr("settings.clean_gguf", self._lang))
+        self._clean_gguf_btn.setObjectName("secondary")
+        self._clean_gguf_btn.setSizePolicy(QSizePolicy.Policy.Fixed, QSizePolicy.Policy.Fixed)
+        self._clean_gguf_btn.setCursor(Qt.CursorShape.PointingHandCursor)
+        self._bind_text(self._clean_gguf_btn, "settings.clean_gguf")
+        self._clean_gguf_btn.clicked.connect(self._clean_unused_gguf_clicked)
+        models_disk_row.addWidget(self._clean_gguf_btn)
+        self._add_form_row(storage_form, "settings.models_disk_lbl", models_disk_row)
+        self._refresh_models_disk_usage()
         cards_layout.addWidget(storage_card)
 
         cards_layout.addStretch()
         return page
+
+    def _refresh_models_disk_usage(self) -> None:
+        total_bytes, gguf_files = get_models_disk_usage()
+        size_gb = f"{total_bytes / (1024 ** 3):.2f}"
+        self._models_disk_lbl.setText(
+            tr("settings.models_disk_value", self._lang, size=size_gb, count=len(gguf_files))
+        )
+        self._clean_gguf_btn.setEnabled(bool(gguf_files))
+
+    def _clean_unused_gguf_clicked(self) -> None:
+        _total_bytes, gguf_files = get_models_disk_usage()
+        if not gguf_files:
+            self._refresh_models_disk_usage()
+            return
+        active_stem = ""
+        if self._config.llm_backend == "embedded":
+            active_stem = (self._config.embedded_llm_model_id or "").lower()
+            custom_p = (self._config.embedded_llm_custom_path or "").strip()
+            if custom_p:
+                active_stem = Path(custom_p).name.lower()
+        removable = [
+            f
+            for f in gguf_files
+            if not (active_stem and (active_stem in f.name.lower() or f.name.lower() == active_stem))
+        ]
+        if not removable:
+            return
+        rem_bytes = sum(f.stat().st_size for f in removable if f.exists())
+        size_gb = f"{rem_bytes / (1024 ** 3):.2f}"
+        ans = QMessageBox.question(
+            self,
+            tr("settings.clean_gguf_title", self._lang),
+            tr("settings.clean_gguf_body", self._lang, count=len(removable), size=size_gb),
+            QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No,
+            QMessageBox.StandardButton.No,
+        )
+        if ans != QMessageBox.StandardButton.Yes:
+            return
+        removed = 0
+        for f in removable:
+            try:
+                f.unlink(missing_ok=True)
+                removed += 1
+            except OSError:
+                pass
+        self._refresh_models_disk_usage()
+        self._refresh_embedded_model_items(select_id=self._config.embedded_llm_model_id)
+        self._save_status.setText(tr("settings.clean_gguf_done", self._lang, count=removed))
+
+    def _copy_diagnostics_clicked(self) -> None:
+        summary = build_diagnostics_summary(self._config)
+        cb = QApplication.clipboard()
+        if cb is not None:
+            cb.setText(summary)
+        self._save_status.setText(tr("settings.diagnostics_copied", self._lang))
 
     def _populate_mics(self, *, select_data: object = None) -> None:
         target = select_data if select_data is not None else self._config.audio_device_index

@@ -7,6 +7,7 @@ import sys
 import threading
 import time
 import traceback
+from collections.abc import Callable
 from logging.handlers import RotatingFileHandler
 from pathlib import Path
 
@@ -140,8 +141,10 @@ class UiFreezeWatchdog:
         poll_sec: float = 0.5,
         min_dump_interval_sec: float = 10.0,
         log: logging.Logger | None = None,
+        on_recovered: Callable[[float], None] | None = None,
     ) -> None:
         self._log = log or logging.getLogger("localflow.watchdog")
+        self._on_recovered = on_recovered
         self._main_thread_id = threading.get_ident()
         self._stall_threshold_sec = max(0.05, float(stall_threshold_sec))
         self._poll_sec = max(0.02, float(poll_sec))
@@ -178,6 +181,11 @@ class UiFreezeWatchdog:
                 self._stall_started_at = 0.0
         if recovered_dur is not None:
             self._log.info("UI main thread responsive again after %.2fs stall", recovered_dur)
+            if self._on_recovered is not None:
+                try:
+                    self._on_recovered(recovered_dur)
+                except Exception:
+                    self._log.debug("Freeze watchdog on_recovered callback failed", exc_info=True)
 
     def start(self) -> None:
         """Start the Qt heartbeat timer and background monitor thread (idempotent)."""
@@ -244,3 +252,45 @@ class UiFreezeWatchdog:
                 self._check_once(time.monotonic())
             except Exception:
                 self._log.debug("Freeze watchdog check failed", exc_info=True)
+
+
+def build_diagnostics_summary(
+    config: object,
+    *,
+    asr_status: object | None = None,
+    log_path: Path | None = None,
+    max_error_lines: int = 15,
+) -> str:
+    """Build a concise plain-text diagnostic report for troubleshooting and bug reports."""
+    import platform
+
+    from localflow import __version__
+
+    resolved_log = log_path or get_log_path()
+    lines = [
+        f"LocalFlow v{__version__}",
+        f"OS: {platform.platform()}",
+        f"Python: {platform.python_version()}",
+        f"Whisper: {getattr(config, 'whisper_model', '?')} (device={getattr(config, 'whisper_device', '?')}, compute={getattr(config, 'whisper_compute_type', '?')})",
+        f"LLM: enabled={getattr(config, 'llm_enabled', '?')} backend={getattr(config, 'llm_backend', '?')} ollama={getattr(config, 'ollama_model', '?')} embedded={getattr(config, 'embedded_llm_model_id', '?')}",
+        f"Mic: index={getattr(config, 'audio_device_index', None)} name={getattr(config, 'audio_device_name', '')!r}",
+    ]
+    if asr_status is not None:
+        lines.append(
+            f"ASR Runtime: ready={getattr(asr_status, 'ready', '?')} device={getattr(asr_status, 'device', '?')} compute={getattr(asr_status, 'compute_type', '?')}"
+        )
+    if resolved_log.is_file():
+        try:
+            raw_lines = resolved_log.read_text(encoding="utf-8", errors="replace").splitlines()
+            err_lines = [
+                ln[:240]
+                for ln in raw_lines
+                if any(tag in ln for tag in ("[WARNING]", "[ERROR]", "[CRITICAL]"))
+            ][-max(1, int(max_error_lines)) :]
+            if err_lines:
+                lines.append("")
+                lines.append(f"Recent warnings/errors ({len(err_lines)}):")
+                lines.extend(err_lines)
+        except OSError:
+            pass
+    return "\n".join(lines)

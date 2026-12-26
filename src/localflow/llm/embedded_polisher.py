@@ -7,7 +7,11 @@ from pathlib import Path
 
 import httpx
 
-from localflow.llm.base_polisher import BasePolisher, raise_for_http_error
+from localflow.llm.base_polisher import (
+    BasePolisher,
+    build_chat_messages,
+    raise_for_http_error,
+)
 from localflow.llm.llama_server import LlamaServerManager
 from localflow.llm.model_catalog import (
     EMBEDDED_LLM_MODELS,
@@ -120,6 +124,7 @@ class EmbeddedLlamaPolisher(BasePolisher):
         temperature: float,
         max_tokens: int,
         timeout: float | None = None,
+        few_shot_examples: tuple[tuple[str, str], ...] = (),
     ) -> tuple[str, str | None]:
         mgr = self._get_or_create_manager()
         base_url = mgr.ensure_started()
@@ -130,10 +135,7 @@ class EmbeddedLlamaPolisher(BasePolisher):
                 "temperature": temperature,
                 "max_tokens": max_tokens,
                 "chat_template_kwargs": {"enable_thinking": False},
-                "messages": [
-                    {"role": "system", "content": system_content},
-                    {"role": "user", "content": user_content},
-                ],
+                "messages": build_chat_messages(system_content, user_content, few_shot_examples),
             }
             post_kwargs: dict[str, object] = {"json": payload}
             if timeout is not None:
@@ -165,6 +167,7 @@ class EmbeddedLlamaPolisher(BasePolisher):
         raw_text: str | None = None,
         min_num_ctx: int | None = None,
         timeout: float | None = None,
+        few_shot_examples: tuple[tuple[str, str], ...] = (),
     ) -> tuple[str, str | None]:
         return self._chat_completion_with_meta(
             system_content=system_content,
@@ -172,4 +175,5 @@ class EmbeddedLlamaPolisher(BasePolisher):
             temperature=temperature,
             max_tokens=max_tokens,
             timeout=timeout,
+            few_shot_examples=few_shot_examples,
         )

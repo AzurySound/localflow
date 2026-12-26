@@ -99,6 +99,12 @@ class LocalFlowController(_MeetingControllerMixin, _DictationControllerMixin, QO
         self._lang: LanguageCode = normalize_language(self._config.language)
         self._storage = HistoryStorage()
         self._meeting_storage = MeetingStorage()
+        try:
+            recovered = self._meeting_storage.recover_orphaned_recordings()
+            if recovered:
+                logger.info("Recovered %d orphaned recording meeting(s) on startup", recovered)
+        except Exception:
+            logger.debug("Orphaned meeting recovery failed", exc_info=True)
         self._state = AppState.IDLE
         self._asr_load_gen = 0
         self._session_gen = 0
@@ -235,7 +241,7 @@ class LocalFlowController(_MeetingControllerMixin, _DictationControllerMixin, QO
         self._tray.show()
         self._restore_pill_idle()
         self._hotkey.start()
-        self._freeze_watchdog = UiFreezeWatchdog(self)
+        self._freeze_watchdog = UiFreezeWatchdog(self, on_recovered=self._on_watchdog_recovered)
         self._freeze_watchdog.start()
         self._load_asr_async()
 
@@ -383,6 +389,7 @@ class LocalFlowController(_MeetingControllerMixin, _DictationControllerMixin, QO
         self._tray.copy_last_dictation_requested.connect(self._on_copy_last_dictation)
         self._tray.copy_last_raw_requested.connect(self._on_copy_last_raw)
         self._tray.meeting_toggle_requested.connect(self._on_toggle_meeting_default)
+        self._tray.reconnect_hotkey_requested.connect(self._on_reconnect_hotkey)
         self._tray.quit_requested.connect(self.shutdown)
 
         self._pill.position_changed.connect(self._on_pill_moved)
@@ -693,22 +700,35 @@ class LocalFlowController(_MeetingControllerMixin, _DictationControllerMixin, QO
 
     def _on_mic_selected(self, device_index: object) -> None:
         idx = device_index if isinstance(device_index, int) else None
-        self._config = self._config.model_copy(update={"audio_device_index": idx})
-        save_config(self._config)
-        self._tray.set_selected_mic(idx)
-        self._settings.sync_from_config(self._config)
         mic_label = tr("notice.mic_system_short", self._lang)
+        mic_name = ""
         if idx is not None:
             try:
                 for dev in list_input_devices():
                     if dev.index == idx:
+                        mic_name = dev.name
                         mic_label = dev.name[:24]
                         break
             except Exception:
                 mic_label = f"#{idx}"
+        self._config = self._config.model_copy(
+            update={"audio_device_index": idx, "audio_device_name": mic_name}
+        )
+        save_config(self._config)
+        self._tray.set_selected_mic(idx)
+        self._settings.sync_from_config(self._config)
         self._pill.show_notice(
             tr("notice.mic_switched", self._lang, name=mic_label), duration_ms=1600
         )
+
+    def _on_watchdog_recovered(self, stall_sec: float) -> None:
+        if stall_sec >= 4.0 and not self._shutting_down:
+            logger.info("Reinstalling CapsLock hook after %.2fs UI/system stall", stall_sec)
+            self._hotkey.reinstall_hook()
+
+    def _on_reconnect_hotkey(self) -> None:
+        self._hotkey.reinstall_hook()
+        self._pill.show_notice(tr("notice.hotkey_reconnected", self._lang), duration_ms=1600)
 
     def _on_toggle_live_preview(self, enabled: bool) -> None:
         self._config = self._config.model_copy(update={"live_preview_enabled": bool(enabled)})

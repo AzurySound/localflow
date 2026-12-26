@@ -1,6 +1,6 @@
 ; Inno Setup 6 script for LocalFlow thin standalone installer (per-user, no UAC admin prompt)
 #define MyAppName "LocalFlow"
-#define MyAppVersion "0.3.7"
+#define MyAppVersion "0.3.8"
 #ifndef MyAppTag
 #define MyAppTag ""
 #endif

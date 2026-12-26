@@ -855,6 +855,11 @@ class SettingsWindow(_HistoryTabMixin, _VocabStyleTabsMixin, _SettingsTabMixin, 
             update={
                 "performance_profile": profile,
                 "audio_device_index": self._mic_combo.currentData(),
+                "audio_device_name": (
+                    self._mic_combo.currentText().strip()
+                    if self._mic_combo.currentData() is not None
+                    else ""
+                ),
                 "double_tap_ms": self._double_tap_spin.value(),
                 "whisper_model": self._whisper_combo.currentText().strip() or "small",
                 "whisper_device": self._whisper_dev_combo.currentText(),

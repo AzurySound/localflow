@@ -292,11 +292,19 @@ class _DictationControllerMixin:
                 self._dictation_using_meeting_tap = True
             else:
                 self._dictation_using_meeting_tap = False
-                self._recorder.start(
-                    device_index=self._config.audio_device_index,
-                    silence_auto_stop_sec=silence_sec,
-                    on_silence_timeout=on_timeout,
-                )
+                try:
+                    self._recorder.start(
+                        device_index=self._config.audio_device_index,
+                        device_name=self._config.audio_device_name,
+                        silence_auto_stop_sec=silence_sec,
+                        on_silence_timeout=on_timeout,
+                    )
+                except TypeError:
+                    self._recorder.start(
+                        device_index=self._config.audio_device_index,
+                        silence_auto_stop_sec=silence_sec,
+                        on_silence_timeout=on_timeout,
+                    )
         except Exception as exc:
             logger.exception("Microphone start error")
             self._pill.show_notice(
@@ -385,13 +393,23 @@ class _DictationControllerMixin:
                 session = None
             else:
                 self._dictation_using_meeting_tap = False
-                self._recorder.start(
-                    device_index=self._config.audio_device_index,
-                    pause_ms=750,
-                    silence_auto_stop_sec=silence_sec,
-                    on_segment=session.submit,
-                    on_silence_timeout=on_timeout,
-                )
+                try:
+                    self._recorder.start(
+                        device_index=self._config.audio_device_index,
+                        device_name=self._config.audio_device_name,
+                        pause_ms=750,
+                        silence_auto_stop_sec=silence_sec,
+                        on_segment=session.submit,
+                        on_silence_timeout=on_timeout,
+                    )
+                except TypeError:
+                    self._recorder.start(
+                        device_index=self._config.audio_device_index,
+                        pause_ms=750,
+                        silence_auto_stop_sec=silence_sec,
+                        on_segment=session.submit,
+                        on_silence_timeout=on_timeout,
+                    )
         except Exception as exc:
             if session is not None:
                 session.cancel()

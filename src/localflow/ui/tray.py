@@ -59,6 +59,7 @@ class LocalFlowTray(QSystemTrayIcon):
     copy_last_dictation_requested = Signal()
     copy_last_raw_requested = Signal()
     meeting_toggle_requested = Signal()
+    reconnect_hotkey_requested = Signal()
     quit_requested = Signal()
 
     def __init__(
@@ -161,6 +162,10 @@ class LocalFlowTray(QSystemTrayIcon):
         self._meeting_action.triggered.connect(self.meeting_toggle_requested.emit)
         menu.addAction(self._meeting_action)
 
+        self._reconnect_hotkey_action = QAction(tr("menu.reconnect_hotkey", self._lang), menu)
+        self._reconnect_hotkey_action.triggered.connect(self.reconnect_hotkey_requested.emit)
+        menu.addAction(self._reconnect_hotkey_action)
+
         menu.addSeparator()
 
         self._quit_action = QAction(tr("menu.quit", self._lang), menu)
@@ -191,6 +196,7 @@ class LocalFlowTray(QSystemTrayIcon):
         self._meeting_action.setText(
             tr("tray.stop_meeting", self._lang) if self._meeting_active else tr("tray.start_meeting", self._lang)
         )
+        self._reconnect_hotkey_action.setText(tr("menu.reconnect_hotkey", self._lang))
         self._quit_action.setText(tr("menu.quit", self._lang))
         self.set_last_dictation_preview(self._last_preview_raw)
         self.set_last_raw_preview(self._last_raw_asr)

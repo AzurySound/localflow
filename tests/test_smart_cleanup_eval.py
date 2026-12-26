@@ -78,6 +78,28 @@ def test_validate_polish_output_rejects_truncation_and_length_finish() -> None:
     # Legitimate short self-correction should pass
     assert validate_polish_output("Он упал после этого?", "Ну, то есть он упал, да, после этого?") is None
 
+    # Explicit retraction in messenger_alive shrinking to ~30% passes validation
+    retracted_chat = (
+        "Я сегодня хотел поехать в другой район на встречу с командой, ой нет, лучше останусь дома поработать."
+    )
+    assert (
+        validate_polish_output(
+            "Лучше останусь дома поработать.",
+            retracted_chat,
+            style_key="messenger_alive",
+        )
+        is None
+    )
+    # Truncation without retraction cues is still rejected
+    assert (
+        validate_polish_output(
+            "В конце октября заболел ОРВИ",
+            raw_long,
+            style_key="messenger_alive",
+        )
+        is not None
+    )
+
 
 def test_ollama_and_embedded_reject_finish_reason_length(tmp_path: Path) -> None:
     raw_text = "Это достаточно длинное предложение для проверки обрезки контекста при генерации ответа."
@@ -123,6 +145,8 @@ def test_should_bypass_llm_fast_path() -> None:
     assert should_bypass_llm("Давай.", STYLE_PROFILES["ai_prompt"]) is True
     assert should_bypass_llm("Привет, как дела?", STYLE_PROFILES["messenger_alive"]) is True
     assert should_bypass_llm("Ну, то есть он упал?", STYLE_PROFILES["ai_prompt"]) is False
+    assert should_bypass_llm("Пять, ой шесть.", STYLE_PROFILES["messenger_alive"]) is False
+    assert should_bypass_llm("Сделай сделай.", STYLE_PROFILES["ai_prompt"]) is False
     assert should_bypass_llm("Давай... проверим.", STYLE_PROFILES["ai_prompt"]) is False
     assert should_bypass_llm("Созвониться в 13.00.", STYLE_PROFILES["mail_docs"]) is False
     assert should_bypass_llm("Напиши slash prediction.", STYLE_PROFILES["ai_prompt"]) is False
@@ -271,7 +295,14 @@ def test_context_menu_copy_raw_asr_visibility_and_callback(qapp) -> None:
 def test_strip_long_dashes_and_prompts_have_no_long_dashes() -> None:
     from localflow.config import DEFAULT_LLM_SYSTEM_PROMPT_RU
     from localflow.llm.ollama_polisher import strip_long_dashes
-    from localflow.styles import DEFAULT_STYLE_INSTRUCTIONS_EN, DEFAULT_STYLE_INSTRUCTIONS_RU
+    from localflow.styles import (
+        AI_PROMPT_FEW_SHOT_EXAMPLES,
+        BASE_CLEANUP_FEW_SHOT_EXAMPLES,
+        DEFAULT_STYLE_INSTRUCTIONS_EN,
+        DEFAULT_STYLE_INSTRUCTIONS_RU,
+        STANDALONE_AI_PROMPT_SYSTEM_EN,
+        STANDALONE_AI_PROMPT_SYSTEM_RU,
+    )
 
     assert strip_long_dashes("Привет — это тест.") == "Привет - это тест."
     assert strip_long_dashes("Во-первых, — сделай это.") == "Во-первых, сделай это."
@@ -279,11 +310,19 @@ def test_strip_long_dashes_and_prompts_have_no_long_dashes() -> None:
     assert strip_long_dashes("word—word") == "word - word"
     assert strip_long_dashes("Обычный дефис - остаётся.") == "Обычный дефис - остаётся."
 
+    few_shot_texts = [
+        text
+        for pair in (*AI_PROMPT_FEW_SHOT_EXAMPLES, *BASE_CLEANUP_FEW_SHOT_EXAMPLES)
+        for text in pair
+    ]
     for text in (
         DEFAULT_LLM_SYSTEM_PROMPT_EN,
         DEFAULT_LLM_SYSTEM_PROMPT_RU,
+        STANDALONE_AI_PROMPT_SYSTEM_EN,
+        STANDALONE_AI_PROMPT_SYSTEM_RU,
         *DEFAULT_STYLE_INSTRUCTIONS_EN.values(),
         *DEFAULT_STYLE_INSTRUCTIONS_RU.values(),
+        *few_shot_texts,
     ):
         assert "—" not in text
         assert "–" not in text

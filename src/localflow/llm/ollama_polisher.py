@@ -16,6 +16,7 @@ from localflow.llm.base_polisher import (
     PolishResult,
     _build_transform_system_prompt,
     _normalize_vocabulary,
+    build_chat_messages,
     build_polish_system_prompt,
     compute_polish_max_tokens,
     format_polish_user_message,
@@ -205,6 +206,7 @@ class OllamaPolisher(BasePolisher):
         raw_text: str | None = None,
         min_num_ctx: int | None = None,
         timeout: float | None = None,
+        few_shot_examples: tuple[tuple[str, str], ...] = (),
     ) -> tuple[str, str | None]:
         opts = self._build_options(raw_text, num_predict=max_tokens, temperature=temperature)
         if min_num_ctx is not None:
@@ -215,10 +217,7 @@ class OllamaPolisher(BasePolisher):
             "think": False,
             "keep_alive": self.keep_alive,
             "options": opts,
-            "messages": [
-                {"role": "system", "content": system_content},
-                {"role": "user", "content": user_content},
-            ],
+            "messages": build_chat_messages(system_content, user_content, few_shot_examples),
         }
         post_kwargs: dict[str, object] = {"json": payload}
         if timeout is not None:

@@ -177,14 +177,14 @@ class LlamaServerManager:
                     if proc.stderr is not None:
                         stderr_txt = proc.stderr.read().decode("utf-8", errors="replace")[-400:].strip()
                 except Exception:
-                    pass
+                    logger.debug("Failed reading llama-server stderr", exc_info=True)
                 return False, f"process exited with code {proc.returncode}: {stderr_txt}"
             try:
                 resp = self._health_client.get(url)
                 if resp.status_code == 200:
                     return True, ""
             except Exception:
-                pass
+                logger.debug("llama-server health probe not ready yet", exc_info=True)
             time.sleep(0.15)
         return False, f"startup timeout ({self.startup_timeout_sec:.0f}s)"
 
@@ -205,15 +205,15 @@ class LlamaServerManager:
                     try:
                         proc.wait(timeout=1.0)
                     except Exception:
-                        pass
+                        logger.debug("llama-server did not exit cleanly after kill", exc_info=True)
         except Exception:
-            pass
+            logger.debug("Error stopping llama-server process", exc_info=True)
         finally:
             try:
                 if getattr(proc, "stderr", None) is not None:
                     proc.stderr.close()
             except Exception:
-                pass
+                logger.debug("Failed closing llama-server stderr", exc_info=True)
 
     def stop(self) -> None:
         """Stop the background llama-server process and release VRAM/RAM."""
@@ -229,4 +229,4 @@ class LlamaServerManager:
             try:
                 self._health_client.close()
             except Exception:
-                pass
+                logger.debug("Failed closing llama-server health client", exc_info=True)

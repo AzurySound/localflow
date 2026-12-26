@@ -84,3 +84,25 @@ def test_add_utterance_sync_fts_false_defers_until_sync_meeting_fts(tmp_path: Pa
     assert len(hits) == 1
     assert hits[0].meeting_id == m.id
 
+
+def test_recover_orphaned_recordings(tmp_path: Path) -> None:
+    storage = MeetingStorage(db_path=tmp_path / "meetings_recover.db")
+    m_with_utts = storage.create_meeting(title="Crashed With Speech", audio_mode="dual", status="recording")
+    storage.ensure_speaker(m_with_utts.id, "you", display_name="You", color_idx=0, is_self=True)
+    storage.add_utterance(
+        m_with_utts.id,
+        speaker_key="you",
+        channel="mic",
+        start_sec=0.0,
+        end_sec=2.0,
+        text="Important sentence before crash",
+    )
+    m_empty = storage.create_meeting(title="Crashed Empty", audio_mode="dual", status="recording")
+    m_ready = storage.create_meeting(title="Already Ready", audio_mode="dual", status="ready")
+
+    recovered = storage.recover_orphaned_recordings()
+    assert recovered == 2
+    assert storage.get_meeting(m_with_utts.id).status == "ready"  # type: ignore[union-attr]
+    assert storage.get_meeting(m_empty.id).status == "error"  # type: ignore[union-attr]
+    assert storage.get_meeting(m_ready.id).status == "ready"  # type: ignore[union-attr]
+

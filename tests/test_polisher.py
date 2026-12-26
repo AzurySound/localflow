@@ -338,7 +338,8 @@ class TestOllamaPolisher(unittest.TestCase):
         )
         self.assertTrue(res.used_llm)
         self.assertEqual(res.text, "Либо fix делается")
-        user_msg = captured["messages"][1]["content"]
+        user_msg = captured["messages"][-1]["content"]
+        self.assertGreater(len(captured["messages"]), 2)
         self.assertEqual(user_msg, "<transcript>\nну либо fix делается\n</transcript>")
         sys_msg = captured["messages"][0]["content"]
         self.assertIn("Active window: Antigravity", sys_msg)
@@ -437,6 +438,119 @@ class TestOllamaPolisher(unittest.TestCase):
             em_err.generate_text("sys", "user")
         self.assertIn("Ollama HTTP 400: context length exceeded", str(c_ol.exception))
         self.assertIn("llama-server HTTP 400: context length exceeded", str(c_em.exception))
+
+    def test_multiturn_few_shots_injected_only_for_builtin_prompts(self) -> None:
+        from localflow.styles import (
+            AI_PROMPT_FEW_SHOT_EXAMPLES,
+            BASE_CLEANUP_FEW_SHOT_EXAMPLES,
+            STYLE_PROFILES,
+        )
+
+        class _DummyServerMgr:
+            def ensure_started(self) -> str:
+                return "http://127.0.0.1:9999"
+
+            def touch_activity(self) -> None:
+                pass
+
+        ollama_payloads: list[dict] = []
+        embedded_payloads: list[dict] = []
+
+        def ollama_ok(request: httpx.Request) -> httpx.Response:
+            ollama_payloads.append(json.loads(request.content.decode("utf-8")))
+            return httpx.Response(200, json={"message": {"content": "Ок, проверим текст."}})
+
+        def embedded_ok(request: httpx.Request) -> httpx.Response:
+            embedded_payloads.append(json.loads(request.content.decode("utf-8")))
+            return httpx.Response(
+                200,
+                json={"choices": [{"message": {"content": "Ок, проверим текст."}, "finish_reason": "stop"}]},
+            )
+
+        ol_builtin = OllamaPolisher(
+            system_prompt=DEFAULT_LLM_SYSTEM_PROMPT,
+            client=httpx.Client(transport=httpx.MockTransport(ollama_ok)),
+        )
+        em_builtin = EmbeddedLlamaPolisher(
+            system_prompt=DEFAULT_LLM_SYSTEM_PROMPT,
+            server_manager=_DummyServerMgr(),  # type: ignore[arg-type]
+            client=httpx.Client(transport=httpx.MockTransport(embedded_ok)),
+        )
+
+        # 1. Built-in default prompt injects BASE_CLEANUP_FEW_SHOT_EXAMPLES
+        ol_builtin.polish("для десяти, то есть девяти глав", style_profile=STYLE_PROFILES["messenger_alive"])
+        em_builtin.polish("для десяти, то есть девяти глав", style_profile=STYLE_PROFILES["messenger_alive"])
+        expected_base_len = 2 + 2 * len(BASE_CLEANUP_FEW_SHOT_EXAMPLES)
+        self.assertEqual(len(ollama_payloads[-1]["messages"]), expected_base_len)
+        self.assertEqual(len(embedded_payloads[-1]["messages"]), expected_base_len)
+        self.assertEqual(ollama_payloads[-1]["messages"][-1]["content"], "<transcript>\nдля десяти, то есть девяти глав\n</transcript>")
+
+        # 2. Standalone built-in ai_prompt injects AI_PROMPT_FEW_SHOT_EXAMPLES
+        ol_builtin.polish("для десяти, то есть девяти глав", style_profile=STYLE_PROFILES["ai_prompt"])
+        em_builtin.polish("для десяти, то есть девяти глав", style_profile=STYLE_PROFILES["ai_prompt"])
+        expected_ai_len = 2 + 2 * len(AI_PROMPT_FEW_SHOT_EXAMPLES)
+        self.assertEqual(len(ollama_payloads[-1]["messages"]), expected_ai_len)
+        self.assertEqual(len(embedded_payloads[-1]["messages"]), expected_ai_len)
+
+        # 3. Custom system prompt does NOT inject few-shots (standard 2-message payload)
+        ol_custom = OllamaPolisher(
+            system_prompt="Custom prompt",
+            client=httpx.Client(transport=httpx.MockTransport(ollama_ok)),
+        )
+        em_custom = EmbeddedLlamaPolisher(
+            system_prompt="Custom prompt",
+            server_manager=_DummyServerMgr(),  # type: ignore[arg-type]
+            client=httpx.Client(transport=httpx.MockTransport(embedded_ok)),
+        )
+        ol_custom.polish("для десяти, то есть девяти глав", style_profile=STYLE_PROFILES["messenger_alive"])
+        em_custom.polish("для десяти, то есть девяти глав", style_profile=STYLE_PROFILES["messenger_alive"])
+        self.assertEqual(len(ollama_payloads[-1]["messages"]), 2)
+        self.assertEqual(len(embedded_payloads[-1]["messages"]), 2)
+
+    def test_transform_selection_guards_truncation_wrappers_and_translation_noop(self) -> None:
+        # 1. finish_reason=length rejected
+        trunc_client = httpx.Client(
+            transport=httpx.MockTransport(
+                lambda _r: httpx.Response(
+                    200,
+                    json={"message": {"content": "Partial"}, "done_reason": "length"},
+                )
+            )
+        )
+        res_trunc = OllamaPolisher(client=trunc_client).transform_selection("hello world text", "сократи")
+        self.assertFalse(res_trunc.used_llm)
+        self.assertEqual(res_trunc.text, "")
+        self.assertIn("length", res_trunc.error or "")
+
+        # 2. Echoed <result>...</result> wrapper stripped
+        wrap_client = httpx.Client(
+            transport=httpx.MockTransport(
+                lambda _r: httpx.Response(
+                    200,
+                    json={"message": {"content": "<result>\nTranslated line\n</result>"}},
+                )
+            )
+        )
+        res_wrap = OllamaPolisher(client=wrap_client).transform_selection("Привет мир, тест", "English")
+        self.assertTrue(res_wrap.used_llm)
+        self.assertEqual(res_wrap.text, "Translated line")
+
+        # 3. Unchanged text for translation command rejected as no-op
+        noop_client = httpx.Client(
+            transport=httpx.MockTransport(
+                lambda _r: httpx.Response(
+                    200,
+                    json={"message": {"content": "Сувид картошка это тема"}},
+                )
+            )
+        )
+        res_noop = OllamaPolisher(client=noop_client).transform_selection(
+            "Сувид картошка это тема",
+            "Переведи на армянский язык.",
+        )
+        self.assertFalse(res_noop.used_llm)
+        self.assertEqual(res_noop.text, "")
+        self.assertIn("unchanged", res_noop.error or "")
 
 
 if __name__ == "__main__":

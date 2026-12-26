@@ -80,6 +80,8 @@ class MeetingSession:
         self._speaker_counter = 0
         self._lang_votes: dict[str, int] = {}
         self._locked_language: str | None = None
+        self._not_loaded_retries: dict[tuple[str, float, float], int] = {}
+        self._asr_wait_warned = False
 
     def _effective_max_speakers(self, audio_mode: str) -> int:
         if self.expected_remote_speakers <= 0:
@@ -273,7 +275,7 @@ class MeetingSession:
 
         st = getattr(self.whisper_engine, "status", None)
         if st is not None and not getattr(st, "ready", True):
-            deadline = time.monotonic() + 6.0
+            deadline = time.monotonic() + 45.0
             while not self._stop_event.is_set() and time.monotonic() < deadline:
                 time.sleep(0.25)
                 st = getattr(self.whisper_engine, "status", None)
@@ -285,6 +287,7 @@ class MeetingSession:
             asr_segments = self._transcribe_segments_safe(
                 seg.audio, prompt=prompt, language=self._locked_language
             )
+            self._asr_wait_warned = False
             if self._locked_language is None:
                 detected = getattr(self.whisper_engine, "last_detected_language", None)
                 if isinstance(detected, tuple) and len(detected) == 2:
@@ -306,8 +309,34 @@ class MeetingSession:
                             self._locked_language = det_lang
                             logger.info("Locked meeting ASR language to %s", det_lang)
         except Exception as exc:
+            msg = str(exc).lower()
+            seg_key = (seg.channel, round(float(seg.start_sec), 3), round(float(seg.end_sec), 3))
+            if "not loaded" in msg and not self._stop_event.is_set():
+                retries = self._not_loaded_retries.get(seg_key, 0)
+                if retries < 2:
+                    self._not_loaded_retries[seg_key] = retries + 1
+                    if not self._asr_wait_warned and self.on_warning is not None:
+                        self._asr_wait_warned = True
+                        try:
+                            self.on_warning(tr("notice.model_loading", self.lang))
+                        except Exception:
+                            logger.debug("Meeting on_warning callback failed", exc_info=True)
+                    logger.info(
+                        "Re-queueing %s segment (retry %d/2): ASR model not ready yet",
+                        seg.channel,
+                        retries + 1,
+                    )
+                    time.sleep(0.5)
+                    with self._cond:
+                        self._segments_queue.appendleft(seg)
+                        self._cond.notify()
+                    return
+            self._not_loaded_retries.pop(seg_key, None)
             logger.warning("Meeting ASR failed on %s segment: %s", seg.channel, exc)
             return
+        self._not_loaded_retries.pop(
+            (seg.channel, round(float(seg.start_sec), 3), round(float(seg.end_sec), 3)), None
+        )
         asr_elapsed = time.monotonic() - t_asr
         with self._cond:
             q_rem = len(self._segments_queue)

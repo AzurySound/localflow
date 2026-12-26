@@ -169,5 +169,10 @@ def test_history_ui_auto_delete_and_hard_delete_controls(qapp, tmp_path: Path, m
     win.close()
 
 
+def test_history_storage_default_cap_exceeds_legacy_2000(tmp_path: Path) -> None:
+    storage = HistoryStorage(db_path=tmp_path / "history.db")
+    assert storage.max_entries >= 20000
+
+
 if __name__ == "__main__":
     unittest.main()

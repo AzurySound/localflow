@@ -8,6 +8,7 @@ import threading
 import time
 
 from localflow.audio.loopback_recorder import AudioMode
+from localflow.audio.recorder import resolve_input_device
 from localflow.config import save_config
 from localflow.controllers.types import AppState, _FnWorker
 from localflow.diagnostics import log_slow_op
@@ -52,9 +53,12 @@ class _MeetingControllerMixin:
         self._meeting_session.set_expected_remote_speakers(self._config.notetaker_expected_speakers)
         self._meeting_session.lang = self._lang
         try:
+            resolved_mic = resolve_input_device(
+                self._config.audio_device_index, self._config.audio_device_name
+            )
             meeting = self._meeting_session.start(
                 audio_mode=mode,
-                mic_device_index=self._config.audio_device_index,
+                mic_device_index=resolved_mic,
                 loopback_device_index=self._config.notetaker_loopback_device_index,
             )
         except Exception as exc:
@@ -84,9 +88,12 @@ class _MeetingControllerMixin:
         self._meeting_session.set_expected_remote_speakers(self._config.notetaker_expected_speakers)
         self._meeting_session.lang = self._lang
         try:
+            resolved_mic = resolve_input_device(
+                self._config.audio_device_index, self._config.audio_device_name
+            )
             meeting = self._meeting_session.resume(
                 meeting_id,
-                mic_device_index=self._config.audio_device_index,
+                mic_device_index=resolved_mic,
                 loopback_device_index=self._config.notetaker_loopback_device_index,
             )
         except Exception as exc:

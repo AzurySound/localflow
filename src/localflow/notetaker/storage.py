@@ -272,6 +272,31 @@ class MeetingStorage:
             ).fetchone()
             return self._row_to_meeting(row) if row is not None else None
 
+    def recover_orphaned_recordings(self) -> int:
+        """Mark leftover status='recording' meetings from a prior crash as ready or error."""
+        now_ts = datetime.now(UTC).isoformat()
+        with self._connect() as conn:
+            rows = conn.execute(
+                """
+                SELECT m.id, m.ended_at, COUNT(u.id) AS utt_count
+                FROM meetings m
+                LEFT JOIN meeting_utterances u ON u.meeting_id = m.id
+                WHERE m.is_deleted = 0 AND m.status = 'recording'
+                GROUP BY m.id
+                """
+            ).fetchall()
+            if not rows:
+                return 0
+            for r in rows:
+                new_status = "ready" if int(r["utt_count"]) > 0 else "error"
+                ended_at = r["ended_at"] if r["ended_at"] is not None else now_ts
+                conn.execute(
+                    "UPDATE meetings SET status = ?, ended_at = ? WHERE id = ?",
+                    (new_status, ended_at, int(r["id"])),
+                )
+            conn.commit()
+            return len(rows)
+
     def list_meetings(self, *, search: str = "", limit: int = 100) -> list[MeetingRecord]:
         with self._connect() as conn:
             q = search.strip()

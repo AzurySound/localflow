@@ -108,3 +108,35 @@ def test_log_slow_op_thresholds(caplog) -> None:
     assert by_op["op=fast_op"] == logging.DEBUG
     assert by_op["op=med_op"] == logging.INFO
     assert by_op["op=slow_op"] == logging.WARNING
+
+
+def test_build_diagnostics_summary_includes_runtime_and_recent_errors(tmp_path: Path) -> None:
+    from types import SimpleNamespace
+
+    from localflow.diagnostics import build_diagnostics_summary
+
+    log_file = tmp_path / "localflow.log"
+    log_file.write_text(
+        "2026-12-26 10:00:00 [INFO] ok\n"
+        "2026-12-26 10:01:00 [WARNING] sample warning\n"
+        "2026-12-26 10:02:00 [ERROR] sample error\n",
+        encoding="utf-8",
+    )
+    cfg = SimpleNamespace(
+        whisper_model="large-v3-turbo",
+        whisper_device="auto",
+        whisper_compute_type="int8_float16",
+        llm_enabled=True,
+        llm_backend="ollama",
+        ollama_model="gemma4:e4b",
+        embedded_llm_model_id="gemma3-4b",
+        audio_device_index=2,
+        audio_device_name="USB Mic",
+    )
+    summary = build_diagnostics_summary(cfg, log_path=log_file)
+    assert "LocalFlow v" in summary
+    assert "large-v3-turbo" in summary
+    assert "USB Mic" in summary
+    assert "sample warning" in summary
+    assert "sample error" in summary
+    assert "[INFO] ok" not in summary

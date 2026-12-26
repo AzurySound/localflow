@@ -355,7 +355,7 @@ class MeetingAudioRecorder:
             try:
                 preview_cb("mic", np.zeros(0, dtype=np.float32))
             except Exception:
-                pass
+                logger.debug("Dictation tap preview clear failed", exc_info=True)
 
     def stop_dictation_tap(self) -> np.ndarray:
         """Stop parallel dictation tap and return collected 16 kHz mono float32 audio."""
@@ -665,7 +665,7 @@ class MeetingAudioRecorder:
         try:
             cb(channel, preview)
         except Exception:
-            pass
+            logger.debug("Meeting preview callback failed (%s)", channel, exc_info=True)
 
     def _log_callback_error(self, label: str, exc: Exception) -> None:
         now = time.monotonic()
@@ -764,11 +764,11 @@ class MeetingAudioRecorder:
             try:
                 self._mic_stream.stop()
             except Exception:
-                pass
+                logger.debug("Failed stopping mic stream", exc_info=True)
             try:
                 self._mic_stream.close()
             except Exception:
-                pass
+                logger.debug("Failed closing mic stream", exc_info=True)
             self._mic_stream = None
 
     def _close_loopback_locked(self) -> None:
@@ -776,18 +776,18 @@ class MeetingAudioRecorder:
             try:
                 self._loopback_stream.stop_stream()
             except Exception:
-                pass
+                logger.debug("Failed stopping loopback stream", exc_info=True)
             try:
                 self._loopback_stream.close()
             except Exception:
-                pass
+                logger.debug("Failed closing loopback stream", exc_info=True)
             self._loopback_stream = None
 
         if self._pa is not None:
             try:
                 self._pa.terminate()
             except Exception:
-                pass
+                logger.debug("Failed terminating PyAudio instance", exc_info=True)
             self._pa = None
 
     def _cleanup_streams_locked(self) -> None:

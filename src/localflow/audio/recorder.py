@@ -64,6 +64,31 @@ def list_input_devices() -> list[AudioDeviceInfo]:
     return result
 
 
+def resolve_input_device(device_index: int | None, device_name: str = "") -> int | None:
+    """Resolve stable input device index by name first, then validated index, else system default."""
+    cleaned_name = (device_name or "").strip().casefold()
+    if not cleaned_name and device_index is None:
+        return None
+    try:
+        devices = list_input_devices()
+    except Exception:
+        return device_index
+    if cleaned_name:
+        for dev in devices:
+            if dev.name.strip().casefold() == cleaned_name:
+                return dev.index
+    if device_index is not None:
+        for dev in devices:
+            if dev.index == device_index:
+                return dev.index
+        logger.warning(
+            "Configured audio_device_index=%s (%r) is no longer a valid input device; falling back to system default",
+            device_index,
+            device_name,
+        )
+    return None
+
+
 class AudioRecorder:
     """Captures 16 kHz mono float32 audio and emits real-time RMS levels."""
 
@@ -74,6 +99,7 @@ class AudioRecorder:
         self._stream: sd.InputStream | None = None
         self._recording = False
         self._latest_level = 0.0
+        self._last_fallback_used = False
         self._segmenter: SpeechSegmenter | None = None
         self._on_segment: Callable[[np.ndarray], None] | None = None
         self._on_silence_timeout: Callable[[], None] | None = None
@@ -86,10 +112,15 @@ class AudioRecorder:
     def latest_level(self) -> float:
         return self._latest_level
 
+    @property
+    def last_fallback_used(self) -> bool:
+        return self._last_fallback_used
+
     def start(
         self,
         device_index: int | None = None,
         *,
+        device_name: str = "",
         pause_ms: int = 400,
         silence_auto_stop_sec: float | None = None,
         on_segment: Callable[[np.ndarray], None] | None = None,
@@ -100,6 +131,7 @@ class AudioRecorder:
                 return
             self._chunks = []
             self._latest_level = 0.0
+            self._last_fallback_used = False
             self._on_segment = on_segment
             self._on_silence_timeout = on_silence_timeout
             use_segmenter = (
@@ -116,17 +148,43 @@ class AudioRecorder:
                 if use_segmenter
                 else None
             )
+            effective_device = (
+                resolve_input_device(device_index, device_name)
+                if (device_index is not None or (device_name or "").strip())
+                else None
+            )
+            if (device_index is not None or (device_name or "").strip()) and effective_device is None:
+                self._last_fallback_used = True
             self._recording = True
             try:
-                self._stream = sd.InputStream(
-                    samplerate=self.sample_rate,
-                    channels=CHANNELS,
-                    dtype="float32",
-                    blocksize=BLOCK_SIZE,
-                    device=device_index,
-                    callback=self._audio_callback,
-                )
-                self._stream.start()
+                try:
+                    self._stream = sd.InputStream(
+                        samplerate=self.sample_rate,
+                        channels=CHANNELS,
+                        dtype="float32",
+                        blocksize=BLOCK_SIZE,
+                        device=effective_device,
+                        callback=self._audio_callback,
+                    )
+                    self._stream.start()
+                except sd.PortAudioError as exc:
+                    if effective_device is None:
+                        raise
+                    logger.warning(
+                        "InputStream failed on device=%s (%s); retrying with system default microphone",
+                        effective_device,
+                        exc,
+                    )
+                    self._last_fallback_used = True
+                    self._stream = sd.InputStream(
+                        samplerate=self.sample_rate,
+                        channels=CHANNELS,
+                        dtype="float32",
+                        blocksize=BLOCK_SIZE,
+                        device=None,
+                        callback=self._audio_callback,
+                    )
+                    self._stream.start()
             except Exception:
                 self._recording = False
                 self._stream = None
