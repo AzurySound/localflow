@@ -141,6 +141,7 @@ class SettingsWindow(_HistoryTabMixin, _VocabStyleTabsMixin, _SettingsTabMixin, 
     llm_download_progress_changed = Signal(str, int)  # label, percent (-1 indeterminate)
     llm_download_ended = Signal()
     asr_retry_requested = Signal()
+    insights_accent_changed = Signal(str)
     _hw_detected = Signal(object)
     _models_loaded = Signal(list)
     _models_failed = Signal(str)
@@ -275,7 +276,8 @@ class SettingsWindow(_HistoryTabMixin, _VocabStyleTabsMixin, _SettingsTabMixin, 
             lang=self._lang,
             theme=self._resolved_theme,
         )
-        self._insights_tab = InsightsPage()
+        self._insights_tab = InsightsPage(accent=self._config.insights_accent)
+        self._insights_tab.accent_changed.connect(self._on_insights_accent_selected)
         self._vocab_tab = self._build_vocab_tab()
         self._style_tab = self._build_style_tab()
         self._settings_tab = self._build_settings_tab()
@@ -652,6 +654,10 @@ class SettingsWindow(_HistoryTabMixin, _VocabStyleTabsMixin, _SettingsTabMixin, 
         )
         self._refresh_chrome_and_nav_icons()
 
+    def _on_insights_accent_selected(self, accent: str) -> None:
+        self._config = self._config.model_copy(update={"insights_accent": accent})
+        self.insights_accent_changed.emit(accent)
+
     def refresh_insights(self) -> None:
         self._insights_tab.refresh(self._storage.list_all(include_deleted=True))
 
@@ -899,6 +905,7 @@ class SettingsWindow(_HistoryTabMixin, _VocabStyleTabsMixin, _SettingsTabMixin, 
         t_idx = self._theme_combo.findData(cfg.theme)
         self._theme_combo.setCurrentIndex(t_idx if t_idx >= 0 else 0)
         self._theme_combo.blockSignals(False)
+        self._insights_tab.set_accent(cfg.insights_accent, emit_signal=False)
 
         self._silence_auto_stop_check.setChecked(cfg.silence_auto_stop_enabled)
         self._silence_auto_stop_spin.setValue(cfg.silence_auto_stop_sec)

@@ -27,6 +27,13 @@ def get_profile_labels(lang: str | None = None) -> dict[str, str]:
     }
 
 
+def get_asr_backend_labels(lang: str | None = None) -> dict[str, str]:
+    return {
+        "whisper": tr("menu.asr_backend_whisper", lang),
+        "tinyasr": tr("menu.asr_backend_tinyasr", lang),
+    }
+
+
 PROFILE_LABELS = get_profile_labels(DEFAULT_LANGUAGE)
 
 DARK_MENU_STYLESHEET = build_menu_stylesheet("dark")
@@ -44,6 +51,7 @@ class QuickMenuState:
     last_dictation_preview: str = ""
     last_raw_preview: str = ""
     is_meeting_active: bool = False
+    asr_backend: str = "whisper"
 
 
 @dataclass(frozen=True, slots=True)
@@ -63,6 +71,7 @@ class QuickMenuCallbacks:
     on_toggle_meeting: Callable[[], None] | None = None
     on_open_history: Callable[[], None] | None = None
     on_paste_last_dictation: Callable[[], None] | None = None
+    on_select_asr_backend: Callable[[str], None] | None = None
 
 
 def _bind_check_icon(act: QAction, icon_color: str) -> None:
@@ -165,6 +174,20 @@ def build_quick_menu(
         profile_group.addAction(act)
         profile_menu.addAction(act)
     menu.addMenu(profile_menu)
+
+    if callbacks.on_select_asr_backend is not None:
+        asr_menu = QMenu(tr("menu.asr_engine", lang), menu)
+        asr_menu.setStyleSheet(menu_sheet)
+        asr_group = QActionGroup(asr_menu)
+        asr_group.setExclusive(True)
+        for key, label in get_asr_backend_labels(lang).items():
+            act = QAction(label, asr_menu)
+            act.setCheckable(True)
+            act.setChecked(key == state.asr_backend)
+            act.triggered.connect(lambda checked, k=key: checked and callbacks.on_select_asr_backend(k))
+            asr_group.addAction(act)
+            asr_menu.addAction(act)
+        menu.addMenu(asr_menu)
 
     menu.addSeparator()
 
@@ -315,6 +338,22 @@ def build_pill_menu(
         profile_group.addAction(act)
         profile_menu.addAction(act)
     menu.addMenu(profile_menu)
+
+    if callbacks.on_select_asr_backend is not None:
+        asr_menu = QMenu(tr("menu.asr_engine", lang), menu)
+        asr_menu.setIcon(render_icon("mic", icon_color, 16))
+        asr_menu.setStyleSheet(menu_sheet)
+        asr_group = QActionGroup(asr_menu)
+        asr_group.setExclusive(True)
+        for key, label in get_asr_backend_labels(lang).items():
+            act = QAction(label, asr_menu)
+            act.setCheckable(True)
+            act.setChecked(key == state.asr_backend)
+            _bind_check_icon(act, icon_color)
+            act.triggered.connect(lambda checked, k=key: checked and callbacks.on_select_asr_backend(k))
+            asr_group.addAction(act)
+            asr_menu.addAction(act)
+        menu.addMenu(asr_menu)
 
     cleanup_act = QAction(tr("menu.text_cleanup", lang), menu)
     cleanup_act.setCheckable(True)

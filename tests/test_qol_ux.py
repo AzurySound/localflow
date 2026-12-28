@@ -15,12 +15,15 @@ def test_hardware_recommendations_and_summary() -> None:
     cpu_low = HardwareProfile(gpu_name="", vram_gb=0.0, has_cuda=False, ram_gb=4.0, cpu_cores=4)
     rec_low = recommend_setup(cpu_low)
     assert rec_low.tier == "cpu_light"
-    assert rec_low.whisper_device == "cpu"
+    assert rec_low.asr_backend == "tinyasr"
+    assert rec_low.tinyasr_model == "en-ru-uk"
     assert rec_low.llm_enabled is False
 
     cpu_ok = HardwareProfile(gpu_name="", vram_gb=0.0, has_cuda=False, ram_gb=16.0, cpu_cores=8)
     rec_cpu = recommend_setup(cpu_ok)
     assert rec_cpu.tier == "cpu_light"
+    assert rec_cpu.asr_backend == "tinyasr"
+    assert rec_cpu.tinyasr_model == "en-ru-uk"
     assert rec_cpu.llm_enabled is True
     assert rec_cpu.embedded_llm_model_id == "qwen25-1.5b"
 
@@ -93,10 +96,11 @@ def test_settings_progressive_disclosure_and_qol(qtbot, tmp_path: Path) -> None:
     win.resize(960, 630)
     win.show()
 
-    # Welcome banner visible on first run, dismiss persists cleanly
+    # Welcome banner visible on first run, ASR engine visible in Basic, Advanced collapsed
     win._navigate_to("settings")
     qtbot.wait(30)
     assert win._welcome_card.isVisible()
+    assert win._asr_backend_combo.isVisible()
     assert not win._advanced_panel.isVisible()
     assert win._settings_scroll.horizontalScrollBar().maximum() == 0
 
@@ -163,3 +167,49 @@ def test_settings_progressive_disclosure_and_qol(qtbot, tmp_path: Path) -> None:
     saved: AppConfig = blocker.args[0]
     assert saved.hotkey_mode == "hold_ralt"
     assert win._dirty is False
+
+
+def test_pill_and_tray_asr_quick_switch_menu(qtbot) -> None:
+    from localflow.ui.context_menu import QuickMenuCallbacks, QuickMenuState, build_pill_menu
+    from localflow.ui.tray import LocalFlowTray
+
+    selected: list[str] = []
+    state = QuickMenuState(
+        asr_status="ASR: ready",
+        selected_mic_index=None,
+        profile="light_gpu",
+        llm_enabled=True,
+        live_preview_enabled=True,
+        show_idle_bar=True,
+        is_snoozed=False,
+        asr_backend="tinyasr",
+    )
+    callbacks = QuickMenuCallbacks(
+        on_select_mic=lambda _i: None,
+        on_select_profile=lambda _p: None,
+        on_select_asr_backend=selected.append,
+        on_toggle_llm=lambda _b: None,
+        on_toggle_live_preview=lambda _b: None,
+        on_toggle_idle_bar=lambda _b: None,
+        on_snooze_1h=lambda: None,
+        on_unsnooze=lambda: None,
+        on_reset_position=lambda: None,
+        on_copy_last_dictation=lambda: None,
+        on_open_settings=lambda: None,
+        on_quit=lambda: None,
+    )
+    menu = build_pill_menu(state, callbacks, lang="en")
+    asr_sub = next(a.menu() for a in menu.actions() if a.menu() is not None and "ASR" in a.text())
+    acts = asr_sub.actions()
+    assert len(acts) == 2
+    assert acts[0].isChecked() is False
+    assert acts[1].isChecked() is True
+    acts[0].trigger()
+    assert selected == ["whisper"]
+
+    tray = LocalFlowTray(llm_enabled=True, profile="light_gpu", asr_backend="whisper", lang="en")
+    assert tray._asr_actions["whisper"].isChecked() is True
+    assert tray._asr_actions["tinyasr"].isChecked() is False
+    tray.set_asr_backend_checked("tinyasr")
+    assert tray._asr_actions["tinyasr"].isChecked() is True
+

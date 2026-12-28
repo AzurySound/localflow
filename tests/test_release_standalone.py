@@ -45,6 +45,8 @@ def test_first_run_config_uses_lightest_standalone_defaults(tmp_path: Path, monk
 
     cfg_cpu = create_first_run_config(has_cuda=False)
     assert cfg_cpu.llm_backend == "embedded"
+    assert cfg_cpu.asr_backend == "tinyasr"
+    assert cfg_cpu.tinyasr_model == "en-ru-uk"
     assert cfg_cpu.whisper_model == "small"
     assert cfg_cpu.whisper_device == "cpu"
     assert cfg_cpu.ollama_num_gpu == 0
@@ -61,6 +63,7 @@ def test_first_run_config_uses_lightest_standalone_defaults(tmp_path: Path, monk
     loaded = load_config(fresh_path)
     assert fresh_path.is_file()
     assert loaded.llm_backend == "embedded"
+    assert loaded.asr_backend == "tinyasr"
     assert loaded.whisper_model == "small"
 
     # Existing legacy config.json without llm_backend stays on ollama

@@ -166,3 +166,29 @@ def test_insights_page_renders_and_navigates_from_settings_window(tmp_path: Path
     pix.fill(Qt.GlobalColor.transparent)
     win._insights_tab.render(pix)
     win.close()
+
+
+def test_insights_accent_selector_and_saturated_max_heatmap(qtbot) -> None:
+    from PySide6.QtGui import QColor
+
+    from localflow.ui.insights_page import INSIGHTS_ACCENT_ORDER, INSIGHTS_ACCENTS, InsightsPage
+
+    # Every palette's max dark heatmap cell must be rich/saturated (not near-white)
+    for key in INSIGHTS_ACCENT_ORDER:
+        pal = INSIGHTS_ACCENTS[key]
+        c_max = QColor(pal.heatmap_dark[3])
+        assert c_max.name().lower() == pal.swatch.lower()
+        lum = 0.299 * c_max.red() + 0.587 * c_max.green() + 0.114 * c_max.blue()
+        assert lum < 190.0, f"Accent {key} max heatmap color is too washed out: {c_max.name()}"
+
+    page = InsightsPage(accent="teal")
+    qtbot.addWidget(page)
+    emitted: list[str] = []
+    page.accent_changed.connect(emitted.append)
+    assert page.accent == "teal"
+    page._accent_btns["violet"].click()
+    assert page.accent == "violet"
+    assert emitted == ["violet"]
+    assert page._heatmap._accent == "violet"
+    assert page._wpm_gauge._accent == "violet"
+    assert page._usage_bars._accent == "violet"

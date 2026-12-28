@@ -41,6 +41,7 @@ class RecommendedSetup:
     embedded_llm_model_id: str
     summary_en: str
     summary_ru: str
+    tinyasr_model: str = "en-ru-uk"
 
 
 class _MEMORYSTATUSEX(ctypes.Structure):
@@ -183,15 +184,16 @@ def recommend_setup(hw: HardwareProfile) -> RecommendedSetup:
         )
     llm_ok = hw.ram_gb >= 7.0
     if llm_ok:
-        en_sum = "Whisper small (CPU) + Qwen 2.5 1.5B (optional TinyASR 0 VRAM in Advanced)"
-        ru_sum = "Whisper small (CPU) + Qwen 2.5 1.5B (опционально TinyASR 0 VRAM в Расширенных)"
+        en_sum = "TinyASR (CPU, 0 VRAM) + Qwen 2.5 1.5B"
+        ru_sum = "TinyASR (CPU, 0 VRAM) + Qwen 2.5 1.5B"
     else:
-        en_sum = "Whisper small (CPU), LLM off (low RAM)"
-        ru_sum = "Whisper small (CPU), LLM выкл (мало ОЗУ)"
+        en_sum = "TinyASR (CPU, 0 VRAM), LLM off (low RAM)"
+        ru_sum = "TinyASR (CPU, 0 VRAM), LLM выкл (мало ОЗУ)"
     return RecommendedSetup(
         tier="cpu_light",
         performance_profile="zero_vram",
-        asr_backend="whisper",
+        asr_backend="tinyasr",
+        tinyasr_model="en-ru-uk",
         whisper_model="small",
         whisper_device="cpu",
         whisper_compute_type="int8",

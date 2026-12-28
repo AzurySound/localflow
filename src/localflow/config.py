@@ -298,6 +298,7 @@ def get_whisper_models_dir(base_dir: Path | None = None) -> Path:
 PerformanceProfile = Literal["quality", "light_gpu", "zero_vram", "custom"]
 AsrBackend = Literal["whisper", "tinyasr"]
 HotkeyMode = Literal["double_capslock", "hold_ralt"]
+InsightsAccent = Literal["teal", "indigo", "violet", "emerald", "amber", "rose"]
 
 COMPACT_OLLAMA_PREFERENCE = (
     "qwen3.5:2b",
@@ -376,6 +377,7 @@ class AppConfig(BaseModel):
     # Injection & UX
     language: LanguageCode = DEFAULT_LANGUAGE
     theme: Literal["system", "dark", "light"] = "system"
+    insights_accent: InsightsAccent = "teal"
     auto_space_before_paste: bool = True
     smart_inline_case_enabled: bool = True
     paste_restore_clipboard: bool = True
@@ -506,6 +508,7 @@ def create_first_run_config(*, has_cuda: bool | None = None, hardware=None) -> A
     return AppConfig(
         performance_profile=rec.performance_profile,
         asr_backend=rec.asr_backend,
+        tinyasr_model=rec.tinyasr_model,
         whisper_model=rec.whisper_model,
         whisper_device=rec.whisper_device,
         whisper_compute_type=rec.whisper_compute_type,

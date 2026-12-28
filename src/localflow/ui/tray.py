@@ -8,6 +8,7 @@ from PySide6.QtWidgets import QMenu, QSystemTrayIcon, QWidget
 
 from localflow.i18n import DEFAULT_LANGUAGE, LanguageCode, normalize_language, tr
 from localflow.ui.context_menu import (
+    get_asr_backend_labels,
     get_profile_labels,
     populate_microphone_menu,
 )
@@ -51,6 +52,7 @@ class LocalFlowTray(QSystemTrayIcon):
     open_settings_requested = Signal()
     toggle_llm_requested = Signal(bool)
     profile_selected = Signal(str)
+    asr_backend_selected = Signal(str)
     mic_selected = Signal(object)  # int | None
     toggle_idle_bar_requested = Signal(bool)
     snooze_1h_requested = Signal()
@@ -66,6 +68,7 @@ class LocalFlowTray(QSystemTrayIcon):
         self,
         llm_enabled: bool,
         profile: str = "light_gpu",
+        asr_backend: str = "whisper",
         show_idle_bar: bool = True,
         selected_mic_index: int | None = None,
         theme: ResolvedTheme = "dark",
@@ -119,6 +122,22 @@ class LocalFlowTray(QSystemTrayIcon):
             self._profile_menu.addAction(act)
             self._profile_actions[key] = act
         menu.addMenu(self._profile_menu)
+
+        # Speech engine (ASR) submenu
+        self._asr_menu = QMenu(tr("menu.asr_engine", self._lang), menu)
+        self._asr_menu.setStyleSheet(menu_sheet)
+        self._asr_group = QActionGroup(self._asr_menu)
+        self._asr_group.setExclusive(True)
+        self._asr_actions: dict[str, QAction] = {}
+        for key, label in get_asr_backend_labels(self._lang).items():
+            act = QAction(label, self._asr_menu)
+            act.setCheckable(True)
+            act.setChecked(key == asr_backend)
+            act.triggered.connect(lambda checked, k=key: checked and self.asr_backend_selected.emit(k))
+            self._asr_group.addAction(act)
+            self._asr_menu.addAction(act)
+            self._asr_actions[key] = act
+        menu.addMenu(self._asr_menu)
 
         # Flow Bar submenu
         self._bar_menu = QMenu(tr("menu.flow_bar", self._lang), menu)
@@ -183,6 +202,10 @@ class LocalFlowTray(QSystemTrayIcon):
         for key, label in get_profile_labels(self._lang).items():
             if key in self._profile_actions:
                 self._profile_actions[key].setText(label)
+        self._asr_menu.setTitle(tr("menu.asr_engine", self._lang))
+        for key, label in get_asr_backend_labels(self._lang).items():
+            if key in self._asr_actions:
+                self._asr_actions[key].setText(label)
         self._bar_menu.setTitle(tr("menu.flow_bar", self._lang))
         self._idle_bar_action.setText(tr("menu.show_idle_bar", self._lang))
         self._snooze_action.setText(
@@ -204,7 +227,7 @@ class LocalFlowTray(QSystemTrayIcon):
     def set_theme(self, theme: ResolvedTheme) -> None:
         self._resolved_theme = theme
         sheet = build_menu_stylesheet(theme)
-        for m in (self._menu, self._mic_menu, self._profile_menu, self._bar_menu):
+        for m in (self._menu, self._mic_menu, self._profile_menu, self._asr_menu, self._bar_menu):
             m.setStyleSheet(sheet)
 
     def _refresh_mic_menu(self) -> None:
@@ -243,6 +266,12 @@ class LocalFlowTray(QSystemTrayIcon):
         for key, act in self._profile_actions.items():
             act.blockSignals(True)
             act.setChecked(key == profile)
+            act.blockSignals(False)
+
+    def set_asr_backend_checked(self, backend: str) -> None:
+        for key, act in self._asr_actions.items():
+            act.blockSignals(True)
+            act.setChecked(key == backend)
             act.blockSignals(False)
 
     def set_selected_mic(self, device_index: int | None) -> None:

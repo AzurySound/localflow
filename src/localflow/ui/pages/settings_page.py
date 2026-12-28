@@ -166,6 +166,34 @@ class _SettingsTabMixin:
         self._profile_combo.currentIndexChanged.connect(self._on_profile_combo_changed)
         self._add_form_row(perf_form, "settings.vram_label", self._profile_combo)
 
+        self._asr_backend_combo = _DropdownCombo()
+        self._configure_fluid_combo(self._asr_backend_combo, min_chars=12)
+        self._asr_backend_combo.addItem(tr("settings.asr_backend_whisper", self._lang), "whisper")
+        self._asr_backend_combo.addItem(tr("settings.asr_backend_tinyasr", self._lang), "tinyasr")
+        asr_b_idx = self._asr_backend_combo.findData(self._config.asr_backend)
+        if asr_b_idx >= 0:
+            self._asr_backend_combo.setCurrentIndex(asr_b_idx)
+        self._asr_backend_combo.currentIndexChanged.connect(self._update_asr_backend_visibility)
+        self._add_form_row(perf_form, "settings.asr_engine_label", self._asr_backend_combo)
+
+        self._tinyasr_panel = QWidget()
+        self._tinyasr_panel.setMinimumWidth(0)
+        tiny_panel_v = QVBoxLayout(self._tinyasr_panel)
+        tiny_panel_v.setContentsMargins(0, 0, 0, 0)
+        tiny_panel_v.setSpacing(6)
+
+        self._tinyasr_model_combo = _DropdownCombo()
+        self._configure_fluid_combo(self._tinyasr_model_combo, min_chars=12)
+        self._refresh_tinyasr_pack_items(select_id=self._config.tinyasr_model)
+        tiny_panel_v.addWidget(self._tinyasr_model_combo)
+
+        self._tinyasr_hint = QLabel(tr("settings.tinyasr_hint", self._lang))
+        self._tinyasr_hint.setObjectName("mutedMeta")
+        self._tinyasr_hint.setWordWrap(True)
+        self._bind_text(self._tinyasr_hint, "settings.tinyasr_hint")
+        tiny_panel_v.addWidget(self._tinyasr_hint)
+        self._tinyasr_label = self._add_form_row(perf_form, "settings.tinyasr_pack_label", self._tinyasr_panel)
+
         self._asr_retry_row = QWidget()
         self._asr_retry_row.setVisible(False)
         retry_h = QHBoxLayout(self._asr_retry_row)
@@ -457,16 +485,6 @@ class _SettingsTabMixin:
         # Advanced Card A: Expert Engines, Timing & Behavior
         adv_card, adv_form = self._make_section_card("settings.advanced_hdr")
 
-        self._asr_backend_combo = _DropdownCombo()
-        self._configure_fluid_combo(self._asr_backend_combo, min_chars=12)
-        self._asr_backend_combo.addItem(tr("settings.asr_backend_whisper", self._lang), "whisper")
-        self._asr_backend_combo.addItem(tr("settings.asr_backend_tinyasr", self._lang), "tinyasr")
-        asr_b_idx = self._asr_backend_combo.findData(self._config.asr_backend)
-        if asr_b_idx >= 0:
-            self._asr_backend_combo.setCurrentIndex(asr_b_idx)
-        self._asr_backend_combo.currentIndexChanged.connect(self._update_asr_backend_visibility)
-        self._add_form_row(adv_form, "settings.asr_engine_label", self._asr_backend_combo)
-
         self._whisper_panel = QWidget()
         self._whisper_panel.setMinimumWidth(0)
         whisper_panel_v = QVBoxLayout(self._whisper_panel)
@@ -505,24 +523,6 @@ class _SettingsTabMixin:
         self._bind_text(whisper_hint, "settings.whisper_hint")
         whisper_panel_v.addWidget(whisper_hint)
         self._whisper_label = self._add_form_row(adv_form, "settings.whisper_label", self._whisper_panel)
-
-        self._tinyasr_panel = QWidget()
-        self._tinyasr_panel.setMinimumWidth(0)
-        tiny_panel_v = QVBoxLayout(self._tinyasr_panel)
-        tiny_panel_v.setContentsMargins(0, 0, 0, 0)
-        tiny_panel_v.setSpacing(6)
-
-        self._tinyasr_model_combo = _DropdownCombo()
-        self._configure_fluid_combo(self._tinyasr_model_combo, min_chars=12)
-        self._refresh_tinyasr_pack_items(select_id=self._config.tinyasr_model)
-        tiny_panel_v.addWidget(self._tinyasr_model_combo)
-
-        self._tinyasr_hint = QLabel(tr("settings.tinyasr_hint", self._lang))
-        self._tinyasr_hint.setObjectName("mutedMeta")
-        self._tinyasr_hint.setWordWrap(True)
-        self._bind_text(self._tinyasr_hint, "settings.tinyasr_hint")
-        tiny_panel_v.addWidget(self._tinyasr_hint)
-        self._tinyasr_label = self._add_form_row(adv_form, "settings.tinyasr_pack_label", self._tinyasr_panel)
         self._update_asr_backend_visibility()
 
         self._double_tap_spin = _NoWheelSpinBox()
@@ -871,6 +871,7 @@ class _SettingsTabMixin:
         ab_idx = self._asr_backend_combo.findData(rec.asr_backend)
         if ab_idx >= 0:
             self._asr_backend_combo.setCurrentIndex(ab_idx)
+        self._refresh_tinyasr_pack_items(select_id=rec.tinyasr_model)
         self._whisper_combo.setCurrentText(rec.whisper_model)
         self._whisper_dev_combo.setCurrentText(rec.whisper_device)
         self._whisper_ct_combo.setCurrentText(rec.whisper_compute_type)

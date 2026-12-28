@@ -191,6 +191,7 @@ class LocalFlowController(_MeetingControllerMixin, _DictationControllerMixin, QO
         self._tray = LocalFlowTray(
             llm_enabled=self._config.llm_enabled,
             profile=self._config.performance_profile,
+            asr_backend=self._config.asr_backend,
             show_idle_bar=self._config.show_idle_bar,
             selected_mic_index=self._config.audio_device_index,
             theme=resolved_theme,
@@ -421,6 +422,7 @@ class LocalFlowController(_MeetingControllerMixin, _DictationControllerMixin, QO
         self._tray.open_settings_requested.connect(self._settings.show_settings)
         self._tray.toggle_llm_requested.connect(self._on_toggle_llm_from_tray)
         self._tray.profile_selected.connect(self._on_profile_selected)
+        self._tray.asr_backend_selected.connect(self._on_asr_backend_selected)
         self._tray.mic_selected.connect(self._on_mic_selected)
         self._tray.toggle_idle_bar_requested.connect(self._on_toggle_idle_bar)
         self._tray.snooze_1h_requested.connect(self._on_snooze_1h)
@@ -478,6 +480,7 @@ class LocalFlowController(_MeetingControllerMixin, _DictationControllerMixin, QO
         self._settings.llm_download_progress_changed.connect(self._on_llm_download_progress)
         self._settings.llm_download_ended.connect(self._on_llm_download_ended)
         self._settings.asr_retry_requested.connect(self._load_asr_async)
+        self._settings.insights_accent_changed.connect(self._on_insights_accent_changed)
         try:
             self._app.styleHints().colorSchemeChanged.connect(self._on_system_theme_changed)
         except Exception:
@@ -733,10 +736,12 @@ class LocalFlowController(_MeetingControllerMixin, _DictationControllerMixin, QO
             last_dictation_preview=self._last_dictation_text,
             last_raw_preview=self._last_raw_text,
             is_meeting_active=self._meeting_session.is_active,
+            asr_backend=self._config.asr_backend,
         )
         callbacks = QuickMenuCallbacks(
             on_select_mic=self._on_mic_selected,
             on_select_profile=self._on_profile_selected,
+            on_select_asr_backend=self._on_asr_backend_selected,
             on_toggle_llm=self._on_toggle_llm_from_tray,
             on_toggle_live_preview=self._on_toggle_live_preview,
             on_toggle_idle_bar=self._on_toggle_idle_bar,
@@ -879,6 +884,23 @@ class LocalFlowController(_MeetingControllerMixin, _DictationControllerMixin, QO
             tr("notice.mode_switched", self._lang, profile=profile), duration_ms=1600
         )
 
+    def _on_asr_backend_selected(self, backend: str) -> None:
+        if backend not in ("whisper", "tinyasr") or backend == self._config.asr_backend:
+            return
+        new_cfg = self._config.model_copy(update={"asr_backend": backend})
+        self._apply_config(new_cfg)
+        self._settings.sync_from_config(new_cfg)
+        engine_lbl = "TinyASR" if backend == "tinyasr" else "Whisper"
+        self._pill.show_notice(
+            tr("notice.asr_switched", self._lang, engine=engine_lbl), duration_ms=1600
+        )
+
+    def _on_insights_accent_changed(self, accent: str) -> None:
+        if accent == self._config.insights_accent:
+            return
+        self._config = self._config.model_copy(update={"insights_accent": accent})
+        save_config(self._config)
+
     def _on_config_saved(self, new_cfg: AppConfig) -> None:
         self._apply_config(new_cfg)
 
@@ -921,6 +943,8 @@ class LocalFlowController(_MeetingControllerMixin, _DictationControllerMixin, QO
         self._atc_client = self._build_atc_client(new_cfg)
         self._tray.set_llm_checked(new_cfg.llm_enabled)
         self._tray.set_profile_checked(new_cfg.performance_profile)
+        if hasattr(self._tray, "set_asr_backend_checked"):
+            self._tray.set_asr_backend_checked(new_cfg.asr_backend)
         self._tray.set_selected_mic(new_cfg.audio_device_index)
         self._tray.set_idle_bar_checked(new_cfg.show_idle_bar)
         self._apply_language(new_cfg.language)
