@@ -8,6 +8,7 @@ from PySide6.QtWidgets import (
     QComboBox,
     QHBoxLayout,
     QLabel,
+    QLineEdit,
     QPushButton,
     QSizePolicy,
     QTextEdit,
@@ -45,6 +46,34 @@ class _VocabStyleTabsMixin:
         )
 
         self._vocab_card, vocab_form = self._make_section_card("vocab.card_hdr")
+
+        quick_row = QHBoxLayout()
+        quick_row.setSpacing(8)
+        self._vocab_wrong_edit = QLineEdit()
+        self._vocab_wrong_edit.setMinimumWidth(0)
+        self._vocab_wrong_edit.setPlaceholderText(tr("vocab.quick_wrong", self._lang))
+        self._bind_placeholder(self._vocab_wrong_edit, "vocab.quick_wrong")
+        quick_row.addWidget(self._vocab_wrong_edit, stretch=1)
+
+        arrow_lbl = QLabel("→")
+        arrow_lbl.setObjectName("mutedMeta")
+        quick_row.addWidget(arrow_lbl)
+
+        self._vocab_right_edit = QLineEdit()
+        self._vocab_right_edit.setMinimumWidth(0)
+        self._vocab_right_edit.setPlaceholderText(tr("vocab.quick_right", self._lang))
+        self._bind_placeholder(self._vocab_right_edit, "vocab.quick_right")
+        self._vocab_right_edit.returnPressed.connect(self._on_quick_add_vocab)
+        quick_row.addWidget(self._vocab_right_edit, stretch=1)
+
+        self._vocab_add_btn = QPushButton(tr("vocab.quick_add", self._lang))
+        self._vocab_add_btn.setObjectName("secondary")
+        self._vocab_add_btn.setCursor(Qt.CursorShape.PointingHandCursor)
+        self._vocab_add_btn.setSizePolicy(QSizePolicy.Policy.Fixed, QSizePolicy.Policy.Fixed)
+        self._bind_text(self._vocab_add_btn, "vocab.quick_add")
+        self._vocab_add_btn.clicked.connect(self._on_quick_add_vocab)
+        quick_row.addWidget(self._vocab_add_btn)
+        vocab_form.addRow(quick_row)
 
         vocab_box = QVBoxLayout()
         vocab_box.setSpacing(6)
@@ -126,8 +155,6 @@ class _VocabStyleTabsMixin:
         overrides_hint.setWordWrap(True)
         self._bind_text(overrides_hint, "style.overrides_hint")
         overrides_box.addWidget(overrides_hint)
-        self._add_form_row(styles_form, "style.overrides_label", overrides_box)
-
         style_editor_box = QVBoxLayout()
         style_editor_box.setSpacing(6)
         style_sel_row = QHBoxLayout()
@@ -154,12 +181,38 @@ class _VocabStyleTabsMixin:
         self._style_instruction_edit.setMaximumHeight(130)
         self._load_style_instruction_editor(self._editing_style_key)
         style_editor_box.addWidget(self._style_instruction_edit)
-        self._add_form_row(styles_form, "style.instruction_label", style_editor_box)
 
         self._update_auto_style_controls_enabled(self._config.auto_style_by_app)
         cards_layout.addWidget(self._styles_card)
 
-        # Card 2: Base System Prompt
+        # Collapsible Advanced Styles & Base LLM Prompt
+        style_adv_row = QHBoxLayout()
+        style_adv_row.setContentsMargins(0, 4, 0, 0)
+        self._style_advanced_toggle_btn = QPushButton(tr("style.advanced_show", self._lang))
+        self._style_advanced_toggle_btn.setObjectName("ghostBtn")
+        self._style_advanced_toggle_btn.setCheckable(True)
+        self._style_advanced_toggle_btn.setChecked(False)
+        self._style_advanced_toggle_btn.setCursor(Qt.CursorShape.PointingHandCursor)
+        self._style_advanced_toggle_btn.setSizePolicy(QSizePolicy.Policy.Fixed, QSizePolicy.Policy.Fixed)
+        self._style_advanced_toggle_btn.toggled.connect(self._on_style_advanced_toggled)
+        style_adv_row.addWidget(self._style_advanced_toggle_btn)
+        style_adv_row.addStretch()
+        cards_layout.addLayout(style_adv_row)
+
+        self._style_advanced_panel = QWidget()
+        self._style_advanced_panel.setMinimumWidth(0)
+        self._style_advanced_panel.setVisible(False)
+        style_adv_v = QVBoxLayout(self._style_advanced_panel)
+        style_adv_v.setContentsMargins(0, 0, 0, 0)
+        style_adv_v.setSpacing(12)
+
+        # Move overrides & instruction editor into Advanced card
+        style_rules_card, style_rules_form = self._make_section_card("style.card_hdr")
+        self._add_form_row(style_rules_form, "style.overrides_label", overrides_box)
+        self._add_form_row(style_rules_form, "style.instruction_label", style_editor_box)
+        style_adv_v.addWidget(style_rules_card)
+
+        # Card 2: Base System Prompt (inside Advanced)
         self._base_prompt_card, prompt_form = self._make_section_card("style.base_prompt_hdr")
         prompt_box = QVBoxLayout()
         prompt_box.setSpacing(6)
@@ -178,7 +231,8 @@ class _VocabStyleTabsMixin:
         )
         prompt_box.addWidget(reset_prompt_btn, alignment=Qt.AlignmentFlag.AlignRight)
         self._add_form_row(prompt_form, "style.prompt_label", prompt_box)
-        cards_layout.addWidget(self._base_prompt_card)
+        style_adv_v.addWidget(self._base_prompt_card)
+        cards_layout.addWidget(self._style_advanced_panel)
 
         cards_layout.addStretch()
         return page
@@ -217,6 +271,27 @@ class _VocabStyleTabsMixin:
             return
         self._flush_current_style_instruction()
         self._load_style_instruction_editor(str(new_key))
+
+    def _on_quick_add_vocab(self) -> None:
+        wrong = self._vocab_wrong_edit.text().strip()
+        right = self._vocab_right_edit.text().strip()
+        if not right:
+            return
+        entry = f"{wrong} -> {right}" if wrong else right
+        existing = self._vocab_edit.toPlainText().rstrip()
+        updated = f"{existing}\n{entry}" if existing else entry
+        self._vocab_edit.setPlainText(updated)
+        self._vocab_wrong_edit.clear()
+        self._vocab_right_edit.clear()
+        self._save_status.setText(tr("vocab.quick_added", self._lang))
+        if hasattr(self, "_mark_dirty"):
+            self._mark_dirty()
+
+    def _on_style_advanced_toggled(self, expanded: bool) -> None:
+        self._style_advanced_panel.setVisible(bool(expanded))
+        self._style_advanced_toggle_btn.setText(
+            tr("style.advanced_hide" if expanded else "style.advanced_show", self._lang)
+        )
 
     def _reset_current_style_instruction(self) -> None:
         key = self._editing_style_key

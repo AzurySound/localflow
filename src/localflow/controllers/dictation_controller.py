@@ -272,6 +272,8 @@ class _DictationControllerMixin:
         if not self._check_ollama_ready_on_first_dictation():
             return
 
+        if hasattr(self, "_settings") and hasattr(self._settings, "_stop_mic_test"):
+            self._settings._stop_mic_test()
         window_ctx = self._safe_get_active_window_context()
         selected = self._injector.capture_selected_text()
         if not selected or not selected.strip():
@@ -381,6 +383,8 @@ class _DictationControllerMixin:
         if not self._check_ollama_ready_on_first_dictation():
             return
 
+        if hasattr(self, "_settings") and hasattr(self._settings, "_stop_mic_test"):
+            self._settings._stop_mic_test()
         window_ctx = self._safe_get_active_window_context()
         self._session_gen += 1
         session_gen = self._session_gen

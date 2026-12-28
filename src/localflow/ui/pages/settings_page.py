@@ -6,7 +6,7 @@ import sys
 import threading
 from pathlib import Path
 
-from PySide6.QtCore import Qt
+from PySide6.QtCore import Qt, QTimer
 from PySide6.QtWidgets import (
     QApplication,
     QCheckBox,
@@ -25,8 +25,9 @@ from shiboken6 import isValid
 
 from localflow.audio.recorder import list_input_devices
 from localflow.audio.sound_fx import play_cue
-from localflow.config import apply_performance_profile, get_app_data_dir, is_portable_mode
+from localflow.config import apply_performance_profile, get_app_data_dir, is_portable_mode, save_config
 from localflow.diagnostics import build_diagnostics_summary, get_log_path
+from localflow.hardware import HardwareProfile, detect_hardware, format_hardware_summary, recommend_setup
 from localflow.i18n import (
     DEFAULT_LANGUAGE,
     LANGUAGE_CHOICE_ITEMS,
@@ -75,6 +76,29 @@ class _SettingsTabMixin:
             "settings.subtitle",
         )
 
+        # Welcome card (shown on first run until dismissed)
+        self._welcome_card, welcome_form = self._make_section_card("settings.welcome_hdr")
+        self._welcome_card.setVisible(not self._config.first_run_completed)
+        welcome_v = QVBoxLayout()
+        welcome_v.setContentsMargins(0, 0, 0, 0)
+        welcome_v.setSpacing(8)
+        welcome_body = QLabel(tr("settings.welcome_body", self._lang))
+        welcome_body.setWordWrap(True)
+        self._bind_text(welcome_body, "settings.welcome_body")
+        welcome_v.addWidget(welcome_body)
+        welcome_btn_row = QHBoxLayout()
+        welcome_btn_row.addStretch()
+        self._welcome_dismiss_btn = QPushButton(tr("settings.welcome_dismiss", self._lang))
+        self._welcome_dismiss_btn.setObjectName("primaryBtn")
+        self._welcome_dismiss_btn.setCursor(Qt.CursorShape.PointingHandCursor)
+        self._welcome_dismiss_btn.setSizePolicy(QSizePolicy.Policy.Fixed, QSizePolicy.Policy.Fixed)
+        self._bind_text(self._welcome_dismiss_btn, "settings.welcome_dismiss")
+        self._welcome_dismiss_btn.clicked.connect(self._dismiss_welcome_card)
+        welcome_btn_row.addWidget(self._welcome_dismiss_btn)
+        welcome_v.addLayout(welcome_btn_row)
+        welcome_form.addRow(welcome_v)
+        cards_layout.addWidget(self._welcome_card)
+
         # Card 0: Active Download Status (visible only while Whisper or LLM is downloading)
         self._active_dl_card, active_dl_form = self._make_section_card("settings.active_dl_hdr")
         self._active_dl_card.setVisible(False)
@@ -111,8 +135,26 @@ class _SettingsTabMixin:
         active_dl_form.addRow(dl_card_v)
         cards_layout.addWidget(self._active_dl_card)
 
-        # Card 1: Performance & ASR
+        # Card 1: Performance & Hardware Auto-Config (Basic)
         perf_card, perf_form = self._make_section_card("settings.perf_hdr")
+
+        hw_row = QHBoxLayout()
+        hw_row.setSpacing(8)
+        self._hw_banner_lbl = QLabel(tr("settings.hw_detecting", self._lang))
+        self._hw_banner_lbl.setObjectName("mutedMeta")
+        self._hw_banner_lbl.setMinimumWidth(0)
+        self._hw_banner_lbl.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Preferred)
+        self._hw_banner_lbl.setWordWrap(True)
+        hw_row.addWidget(self._hw_banner_lbl, stretch=1)
+
+        self._auto_detect_hw_btn = QPushButton(tr("settings.hw_auto_btn", self._lang))
+        self._auto_detect_hw_btn.setObjectName("secondary")
+        self._auto_detect_hw_btn.setCursor(Qt.CursorShape.PointingHandCursor)
+        self._auto_detect_hw_btn.setSizePolicy(QSizePolicy.Policy.Fixed, QSizePolicy.Policy.Fixed)
+        self._bind_text(self._auto_detect_hw_btn, "settings.hw_auto_btn")
+        self._auto_detect_hw_btn.clicked.connect(self._apply_hardware_recommendation)
+        hw_row.addWidget(self._auto_detect_hw_btn)
+        perf_form.addRow(hw_row)
 
         self._profile_combo = _DropdownCombo()
         self._configure_fluid_combo(self._profile_combo, min_chars=12)
@@ -124,77 +166,28 @@ class _SettingsTabMixin:
         self._profile_combo.currentIndexChanged.connect(self._on_profile_combo_changed)
         self._add_form_row(perf_form, "settings.vram_label", self._profile_combo)
 
-        self._asr_backend_combo = _DropdownCombo()
-        self._configure_fluid_combo(self._asr_backend_combo, min_chars=12)
-        self._asr_backend_combo.addItem(tr("settings.asr_backend_whisper", self._lang), "whisper")
-        self._asr_backend_combo.addItem(tr("settings.asr_backend_tinyasr", self._lang), "tinyasr")
-        asr_b_idx = self._asr_backend_combo.findData(self._config.asr_backend)
-        if asr_b_idx >= 0:
-            self._asr_backend_combo.setCurrentIndex(asr_b_idx)
-        self._asr_backend_combo.currentIndexChanged.connect(self._update_asr_backend_visibility)
-        self._add_form_row(perf_form, "settings.asr_engine_label", self._asr_backend_combo)
-
-        self._whisper_panel = QWidget()
-        self._whisper_panel.setMinimumWidth(0)
-        whisper_panel_v = QVBoxLayout(self._whisper_panel)
-        whisper_panel_v.setContentsMargins(0, 0, 0, 0)
-        whisper_panel_v.setSpacing(6)
-
-        whisper_row = QHBoxLayout()
-        whisper_row.setContentsMargins(0, 0, 0, 0)
-        whisper_row.setSpacing(8)
-        self._whisper_combo = _DropdownCombo()
-        self._whisper_combo.setEditable(True)
-        self._configure_fluid_combo(self._whisper_combo, min_chars=8)
-        for m in ("large-v3-turbo", "large-v3", "medium", "small"):
-            self._whisper_combo.addItem(m)
-        self._whisper_combo.setCurrentText(self._config.whisper_model)
-        whisper_row.addWidget(self._whisper_combo, stretch=2)
-
-        self._whisper_dev_combo = _DropdownCombo()
-        self._configure_fluid_combo(self._whisper_dev_combo, min_chars=4)
-        for dev in ("auto", "cuda", "cpu"):
-            self._whisper_dev_combo.addItem(dev)
-        self._whisper_dev_combo.setCurrentText(self._config.whisper_device)
-        whisper_row.addWidget(self._whisper_dev_combo, stretch=1)
-
-        self._whisper_ct_combo = _DropdownCombo()
-        self._configure_fluid_combo(self._whisper_ct_combo, min_chars=6)
-        for ct in ("int8_float16", "float16", "int8", "auto"):
-            self._whisper_ct_combo.addItem(ct)
-        self._whisper_ct_combo.setCurrentText(self._config.whisper_compute_type)
-        whisper_row.addWidget(self._whisper_ct_combo, stretch=1)
-        whisper_panel_v.addLayout(whisper_row)
-
-        whisper_hint = QLabel(tr("settings.whisper_hint", self._lang))
-        whisper_hint.setObjectName("mutedMeta")
-        whisper_hint.setWordWrap(True)
-        self._bind_text(whisper_hint, "settings.whisper_hint")
-        whisper_panel_v.addWidget(whisper_hint)
-        self._whisper_label = self._add_form_row(perf_form, "settings.whisper_label", self._whisper_panel)
-
-        self._tinyasr_panel = QWidget()
-        self._tinyasr_panel.setMinimumWidth(0)
-        tiny_panel_v = QVBoxLayout(self._tinyasr_panel)
-        tiny_panel_v.setContentsMargins(0, 0, 0, 0)
-        tiny_panel_v.setSpacing(6)
-
-        self._tinyasr_model_combo = _DropdownCombo()
-        self._configure_fluid_combo(self._tinyasr_model_combo, min_chars=12)
-        self._refresh_tinyasr_pack_items(select_id=self._config.tinyasr_model)
-        tiny_panel_v.addWidget(self._tinyasr_model_combo)
-
-        self._tinyasr_hint = QLabel(tr("settings.tinyasr_hint", self._lang))
-        self._tinyasr_hint.setObjectName("mutedMeta")
-        self._tinyasr_hint.setWordWrap(True)
-        self._bind_text(self._tinyasr_hint, "settings.tinyasr_hint")
-        tiny_panel_v.addWidget(self._tinyasr_hint)
-        self._tinyasr_label = self._add_form_row(perf_form, "settings.tinyasr_pack_label", self._tinyasr_panel)
-
-        self._update_asr_backend_visibility()
+        self._asr_retry_row = QWidget()
+        self._asr_retry_row.setVisible(False)
+        retry_h = QHBoxLayout(self._asr_retry_row)
+        retry_h.setContentsMargins(0, 0, 0, 0)
+        retry_h.setSpacing(8)
+        self._asr_error_inline_lbl = QLabel("")
+        self._asr_error_inline_lbl.setObjectName("mutedMeta")
+        self._asr_error_inline_lbl.setMinimumWidth(0)
+        self._asr_error_inline_lbl.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Preferred)
+        self._asr_error_inline_lbl.setWordWrap(True)
+        retry_h.addWidget(self._asr_error_inline_lbl, stretch=1)
+        self._asr_retry_btn = QPushButton(tr("settings.asr_retry_btn", self._lang))
+        self._asr_retry_btn.setObjectName("secondary")
+        self._asr_retry_btn.setCursor(Qt.CursorShape.PointingHandCursor)
+        self._asr_retry_btn.setSizePolicy(QSizePolicy.Policy.Fixed, QSizePolicy.Policy.Fixed)
+        self._bind_text(self._asr_retry_btn, "settings.asr_retry_btn")
+        self._asr_retry_btn.clicked.connect(self.asr_retry_requested.emit)
+        retry_h.addWidget(self._asr_retry_btn)
+        perf_form.addRow(self._asr_retry_row)
         cards_layout.addWidget(perf_card)
 
-        # Card 2: Audio & Hotkey
+        # Card 2: Microphone & Activation (Basic)
         audio_card, audio_form = self._make_section_card("settings.audio_hdr")
 
         self._mic_combo = _DropdownCombo()
@@ -202,12 +195,31 @@ class _SettingsTabMixin:
         self._populate_mics()
         self._add_form_row(audio_form, "settings.mic_label", self._mic_combo)
 
-        self._double_tap_spin = _NoWheelSpinBox()
-        self._double_tap_spin.setRange(150, 800)
-        self._double_tap_spin.setSuffix(tr("settings.ms_suffix", self._lang))
-        self._double_tap_spin.setFixedWidth(110)
-        self._double_tap_spin.setValue(self._config.double_tap_ms)
-        self._add_form_row(audio_form, "settings.double_tap_label", self._double_tap_spin)
+        mic_test_row = QHBoxLayout()
+        mic_test_row.setSpacing(8)
+        self._mic_level_bar = QProgressBar()
+        self._mic_level_bar.setRange(0, 100)
+        self._mic_level_bar.setValue(0)
+        self._mic_level_bar.setTextVisible(False)
+        self._mic_level_bar.setFixedHeight(8)
+        self._mic_level_bar.setMinimumWidth(0)
+        mic_test_row.addWidget(self._mic_level_bar, stretch=1)
+
+        self._mic_test_btn = QPushButton(tr("settings.mic_test_start", self._lang))
+        self._mic_test_btn.setObjectName("secondary")
+        self._mic_test_btn.setCursor(Qt.CursorShape.PointingHandCursor)
+        self._mic_test_btn.setSizePolicy(QSizePolicy.Policy.Fixed, QSizePolicy.Policy.Fixed)
+        self._mic_test_btn.clicked.connect(self._toggle_mic_test)
+        mic_test_row.addWidget(self._mic_test_btn)
+        audio_form.addRow("", mic_test_row)
+
+        self._hotkey_mode_combo = _DropdownCombo()
+        self._configure_fluid_combo(self._hotkey_mode_combo, min_chars=12)
+        self._hotkey_mode_combo.addItem(tr("settings.hotkey_mode_capslock", self._lang), "double_capslock")
+        self._hotkey_mode_combo.addItem(tr("settings.hotkey_mode_ralt", self._lang), "hold_ralt")
+        hm_idx = self._hotkey_mode_combo.findData(self._config.hotkey_mode)
+        self._hotkey_mode_combo.setCurrentIndex(hm_idx if hm_idx >= 0 else 0)
+        self._add_form_row(audio_form, "settings.hotkey_mode_label", self._hotkey_mode_combo)
 
         silence_row = QHBoxLayout()
         silence_row.setSpacing(10)
@@ -227,25 +239,21 @@ class _SettingsTabMixin:
         silence_row.addWidget(self._silence_auto_stop_spin)
         silence_row.addStretch()
         self._add_form_row(audio_form, "settings.silence_label", silence_row)
+
+        self._sandbox_edit = QLineEdit()
+        self._sandbox_edit.setMinimumWidth(0)
+        self._sandbox_edit.setPlaceholderText(tr("settings.sandbox_placeholder", self._lang))
+        self._bind_placeholder(self._sandbox_edit, "settings.sandbox_placeholder")
+        self._add_form_row(audio_form, "settings.sandbox_label", self._sandbox_edit)
         cards_layout.addWidget(audio_card)
 
-        # Card 3: Smart Cleanup & LLM Engine
+        # Card 3: Smart Cleanup (Basic)
         self._llm_card, llm_form = self._make_section_card("settings.llm_hdr")
 
         self._llm_check = QCheckBox(tr("settings.llm_enable", self._lang))
         self._llm_check.setChecked(self._config.llm_enabled)
         self._bind_text(self._llm_check, "settings.llm_enable")
         llm_form.addRow(self._llm_check)
-
-        self._llm_backend_combo = _DropdownCombo()
-        self._configure_fluid_combo(self._llm_backend_combo, min_chars=12)
-        self._llm_backend_combo.addItem(tr("settings.llm_backend_embedded", self._lang), "embedded")
-        self._llm_backend_combo.addItem(tr("settings.llm_backend_ollama", self._lang), "ollama")
-        b_idx = self._llm_backend_combo.findData(self._config.llm_backend)
-        if b_idx >= 0:
-            self._llm_backend_combo.setCurrentIndex(b_idx)
-        self._llm_backend_combo.currentIndexChanged.connect(self._update_llm_backend_visibility)
-        self._add_form_row(llm_form, "settings.llm_engine_label", self._llm_backend_combo)
 
         # --- Embedded llama.cpp controls ---
         self._embedded_panel = QWidget()
@@ -335,11 +343,7 @@ class _SettingsTabMixin:
 
         self._embedded_label = self._add_form_row(llm_form, "settings.model_gguf_label", self._embedded_panel)
 
-        # --- External Ollama controls ---
-        self._ollama_url_edit = QLineEdit(self._config.ollama_url)
-        self._ollama_url_edit.setMinimumWidth(0)
-        self._ollama_url_label = self._add_form_row(llm_form, "settings.ollama_url_label", self._ollama_url_edit)
-
+        # --- External Ollama model selector (kept visible when Ollama is active) ---
         self._ollama_model_row_widget = QWidget()
         self._ollama_model_row_widget.setMinimumWidth(0)
         model_row = QHBoxLayout(self._ollama_model_row_widget)
@@ -359,18 +363,7 @@ class _SettingsTabMixin:
         self._ollama_model_label = self._add_form_row(
             llm_form, "settings.ollama_model_label", self._ollama_model_row_widget
         )
-
-        self._keep_alive_combo = _DropdownCombo()
-        self._keep_alive_combo.setEditable(True)
-        self._keep_alive_combo.setFixedWidth(110)
-        for ka in ("0", "60s", "2m", "5m", "10m", "30m"):
-            self._keep_alive_combo.addItem(ka)
-        self._keep_alive_combo.setCurrentText(self._config.ollama_keep_alive)
-        self._add_form_row(llm_form, "settings.keep_alive_label", self._keep_alive_combo)
         cards_layout.addWidget(self._llm_card)
-
-        self._refresh_embedded_model_items(select_id=self._config.embedded_llm_model_id)
-        self._update_llm_backend_visibility()
 
         # Card 4: Appearance, Flow Bar & Behavior
         ux_card, ux_form = self._make_section_card("settings.ux_hdr")
@@ -413,18 +406,6 @@ class _SettingsTabMixin:
         self._bind_text(self._live_preview_check, "settings.live_preview")
         ux_form.addRow(self._live_preview_check)
 
-        self._notetaker_auto_summary_check = QCheckBox(
-            tr("settings.notetaker_auto_summary", self._lang)
-        )
-        self._notetaker_auto_summary_check.setChecked(self._config.notetaker_auto_summary)
-        self._bind_text(self._notetaker_auto_summary_check, "settings.notetaker_auto_summary")
-        ux_form.addRow(self._notetaker_auto_summary_check)
-
-        self._restore_cb_check = QCheckBox(tr("settings.restore_cb", self._lang))
-        self._restore_cb_check.setChecked(self._config.paste_restore_clipboard)
-        self._bind_text(self._restore_cb_check, "settings.restore_cb")
-        ux_form.addRow(self._restore_cb_check)
-
         sounds_row = QHBoxLayout()
         sounds_row.setSpacing(8)
         self._sounds_check = QCheckBox(tr("settings.sounds_check", self._lang))
@@ -452,7 +433,146 @@ class _SettingsTabMixin:
         ux_form.addRow(self._autostart_check)
         cards_layout.addWidget(ux_card)
 
-        # Card 4.5: Voice Commands (ATC Timer)
+        # Collapsible Advanced Settings Toggle
+        adv_toggle_row = QHBoxLayout()
+        adv_toggle_row.setContentsMargins(0, 4, 0, 0)
+        self._advanced_toggle_btn = QPushButton(tr("settings.advanced_show", self._lang))
+        self._advanced_toggle_btn.setObjectName("ghostBtn")
+        self._advanced_toggle_btn.setCheckable(True)
+        self._advanced_toggle_btn.setChecked(False)
+        self._advanced_toggle_btn.setCursor(Qt.CursorShape.PointingHandCursor)
+        self._advanced_toggle_btn.setSizePolicy(QSizePolicy.Policy.Fixed, QSizePolicy.Policy.Fixed)
+        self._advanced_toggle_btn.toggled.connect(self._on_advanced_toggled)
+        adv_toggle_row.addWidget(self._advanced_toggle_btn)
+        adv_toggle_row.addStretch()
+        cards_layout.addLayout(adv_toggle_row)
+
+        self._advanced_panel = QWidget()
+        self._advanced_panel.setMinimumWidth(0)
+        self._advanced_panel.setVisible(False)
+        adv_vbox = QVBoxLayout(self._advanced_panel)
+        adv_vbox.setContentsMargins(0, 0, 0, 0)
+        adv_vbox.setSpacing(12)
+
+        # Advanced Card A: Expert Engines, Timing & Behavior
+        adv_card, adv_form = self._make_section_card("settings.advanced_hdr")
+
+        self._asr_backend_combo = _DropdownCombo()
+        self._configure_fluid_combo(self._asr_backend_combo, min_chars=12)
+        self._asr_backend_combo.addItem(tr("settings.asr_backend_whisper", self._lang), "whisper")
+        self._asr_backend_combo.addItem(tr("settings.asr_backend_tinyasr", self._lang), "tinyasr")
+        asr_b_idx = self._asr_backend_combo.findData(self._config.asr_backend)
+        if asr_b_idx >= 0:
+            self._asr_backend_combo.setCurrentIndex(asr_b_idx)
+        self._asr_backend_combo.currentIndexChanged.connect(self._update_asr_backend_visibility)
+        self._add_form_row(adv_form, "settings.asr_engine_label", self._asr_backend_combo)
+
+        self._whisper_panel = QWidget()
+        self._whisper_panel.setMinimumWidth(0)
+        whisper_panel_v = QVBoxLayout(self._whisper_panel)
+        whisper_panel_v.setContentsMargins(0, 0, 0, 0)
+        whisper_panel_v.setSpacing(6)
+
+        whisper_row = QHBoxLayout()
+        whisper_row.setContentsMargins(0, 0, 0, 0)
+        whisper_row.setSpacing(8)
+        self._whisper_combo = _DropdownCombo()
+        self._whisper_combo.setEditable(True)
+        self._configure_fluid_combo(self._whisper_combo, min_chars=8)
+        for m in ("large-v3-turbo", "large-v3", "medium", "small"):
+            self._whisper_combo.addItem(m)
+        self._whisper_combo.setCurrentText(self._config.whisper_model)
+        whisper_row.addWidget(self._whisper_combo, stretch=2)
+
+        self._whisper_dev_combo = _DropdownCombo()
+        self._configure_fluid_combo(self._whisper_dev_combo, min_chars=4)
+        for dev in ("auto", "cuda", "cpu"):
+            self._whisper_dev_combo.addItem(dev)
+        self._whisper_dev_combo.setCurrentText(self._config.whisper_device)
+        whisper_row.addWidget(self._whisper_dev_combo, stretch=1)
+
+        self._whisper_ct_combo = _DropdownCombo()
+        self._configure_fluid_combo(self._whisper_ct_combo, min_chars=6)
+        for ct in ("int8_float16", "float16", "int8", "auto"):
+            self._whisper_ct_combo.addItem(ct)
+        self._whisper_ct_combo.setCurrentText(self._config.whisper_compute_type)
+        whisper_row.addWidget(self._whisper_ct_combo, stretch=1)
+        whisper_panel_v.addLayout(whisper_row)
+
+        whisper_hint = QLabel(tr("settings.whisper_hint", self._lang))
+        whisper_hint.setObjectName("mutedMeta")
+        whisper_hint.setWordWrap(True)
+        self._bind_text(whisper_hint, "settings.whisper_hint")
+        whisper_panel_v.addWidget(whisper_hint)
+        self._whisper_label = self._add_form_row(adv_form, "settings.whisper_label", self._whisper_panel)
+
+        self._tinyasr_panel = QWidget()
+        self._tinyasr_panel.setMinimumWidth(0)
+        tiny_panel_v = QVBoxLayout(self._tinyasr_panel)
+        tiny_panel_v.setContentsMargins(0, 0, 0, 0)
+        tiny_panel_v.setSpacing(6)
+
+        self._tinyasr_model_combo = _DropdownCombo()
+        self._configure_fluid_combo(self._tinyasr_model_combo, min_chars=12)
+        self._refresh_tinyasr_pack_items(select_id=self._config.tinyasr_model)
+        tiny_panel_v.addWidget(self._tinyasr_model_combo)
+
+        self._tinyasr_hint = QLabel(tr("settings.tinyasr_hint", self._lang))
+        self._tinyasr_hint.setObjectName("mutedMeta")
+        self._tinyasr_hint.setWordWrap(True)
+        self._bind_text(self._tinyasr_hint, "settings.tinyasr_hint")
+        tiny_panel_v.addWidget(self._tinyasr_hint)
+        self._tinyasr_label = self._add_form_row(adv_form, "settings.tinyasr_pack_label", self._tinyasr_panel)
+        self._update_asr_backend_visibility()
+
+        self._double_tap_spin = _NoWheelSpinBox()
+        self._double_tap_spin.setRange(150, 800)
+        self._double_tap_spin.setSuffix(tr("settings.ms_suffix", self._lang))
+        self._double_tap_spin.setFixedWidth(110)
+        self._double_tap_spin.setValue(self._config.double_tap_ms)
+        self._add_form_row(adv_form, "settings.double_tap_label", self._double_tap_spin)
+
+        self._llm_backend_combo = _DropdownCombo()
+        self._configure_fluid_combo(self._llm_backend_combo, min_chars=12)
+        self._llm_backend_combo.addItem(tr("settings.llm_backend_embedded", self._lang), "embedded")
+        self._llm_backend_combo.addItem(tr("settings.llm_backend_ollama", self._lang), "ollama")
+        b_idx = self._llm_backend_combo.findData(self._config.llm_backend)
+        if b_idx >= 0:
+            self._llm_backend_combo.setCurrentIndex(b_idx)
+        self._llm_backend_combo.currentIndexChanged.connect(self._update_llm_backend_visibility)
+        self._add_form_row(adv_form, "settings.llm_engine_label", self._llm_backend_combo)
+
+        self._ollama_url_edit = QLineEdit(self._config.ollama_url)
+        self._ollama_url_edit.setMinimumWidth(0)
+        self._ollama_url_label = self._add_form_row(adv_form, "settings.ollama_url_label", self._ollama_url_edit)
+
+        self._keep_alive_combo = _DropdownCombo()
+        self._keep_alive_combo.setEditable(True)
+        self._keep_alive_combo.setFixedWidth(110)
+        for ka in ("0", "60s", "2m", "5m", "10m", "30m"):
+            self._keep_alive_combo.addItem(ka)
+        self._keep_alive_combo.setCurrentText(self._config.ollama_keep_alive)
+        self._add_form_row(adv_form, "settings.keep_alive_label", self._keep_alive_combo)
+
+        self._notetaker_auto_summary_check = QCheckBox(
+            tr("settings.notetaker_auto_summary", self._lang)
+        )
+        self._notetaker_auto_summary_check.setChecked(self._config.notetaker_auto_summary)
+        self._bind_text(self._notetaker_auto_summary_check, "settings.notetaker_auto_summary")
+        adv_form.addRow(self._notetaker_auto_summary_check)
+
+        self._restore_cb_check = QCheckBox(tr("settings.restore_cb", self._lang))
+        self._restore_cb_check.setChecked(self._config.paste_restore_clipboard)
+        self._bind_text(self._restore_cb_check, "settings.restore_cb")
+        adv_form.addRow(self._restore_cb_check)
+
+        adv_vbox.addWidget(adv_card)
+        cards_layout.addWidget(self._advanced_panel)
+
+        self._refresh_embedded_model_items(select_id=self._config.embedded_llm_model_id)
+        self._update_llm_backend_visibility()
+
+        # Card 4.5: Voice Commands (ATC Timer) — placed in Advanced
         timer_card, timer_form = self._make_section_card("settings.timer_hdr")
         self._timer_cmd_check = QCheckBox(tr("settings.timer_enable", self._lang))
         self._timer_cmd_check.setChecked(self._config.timer_commands_enabled)
@@ -485,7 +605,7 @@ class _SettingsTabMixin:
 
         self._timer_cmd_check.toggled.connect(_sync_timer_fields_enabled)
         _sync_timer_fields_enabled(self._config.timer_commands_enabled)
-        cards_layout.addWidget(timer_card)
+        adv_vbox.addWidget(timer_card)
 
         # Card 5: Data & Models Storage Folder
         storage_card, storage_form = self._make_section_card("settings.storage_hdr")
@@ -559,8 +679,9 @@ class _SettingsTabMixin:
         models_disk_row.addWidget(self._clean_gguf_btn)
         self._add_form_row(storage_form, "settings.models_disk_lbl", models_disk_row)
         self._refresh_models_disk_usage()
-        cards_layout.addWidget(storage_card)
+        adv_vbox.addWidget(storage_card)
 
+        self._refresh_hardware_banner_async()
         cards_layout.addStretch()
         return page
 
@@ -703,6 +824,135 @@ class _SettingsTabMixin:
             tr("settings.preset_applied", self._lang, name=self._profile_combo.currentText())
         )
 
+
+    def _on_advanced_toggled(self, expanded: bool) -> None:
+        self._advanced_panel.setVisible(bool(expanded))
+        self._advanced_toggle_btn.setText(
+            tr("settings.advanced_hide" if expanded else "settings.advanced_show", self._lang)
+        )
+
+    def _dismiss_welcome_card(self) -> None:
+        self._welcome_card.setVisible(False)
+        if not self._config.first_run_completed:
+            self._config = self._config.model_copy(update={"first_run_completed": True})
+            try:
+                save_config(self._config)
+            except Exception:
+                pass
+
+    def _refresh_hardware_banner_async(self) -> None:
+        def _probe() -> None:
+            hw = detect_hardware(probe_ollama=False)
+            if getattr(self, "_destroyed", False) or not isValid(self):
+                return
+            try:
+                self._hw_detected.emit(hw)
+            except RuntimeError:
+                pass
+
+        threading.Thread(target=_probe, name="HardwareProbe", daemon=True).start()
+
+    def _on_hardware_detected(self, hw: object) -> None:
+        if not isinstance(hw, HardwareProfile):
+            return
+        self._hw_profile = hw
+        self._hw_banner_lbl.setText(format_hardware_summary(hw, self._lang))
+
+    def _apply_hardware_recommendation(self) -> None:
+        hw = getattr(self, "_hw_profile", None) or detect_hardware(probe_ollama=False)
+        self._hw_profile = hw
+        self._hw_banner_lbl.setText(format_hardware_summary(hw, self._lang))
+        rec = recommend_setup(hw)
+        p_idx = self._profile_combo.findData(rec.performance_profile)
+        if p_idx >= 0:
+            self._profile_combo.blockSignals(True)
+            self._profile_combo.setCurrentIndex(p_idx)
+            self._profile_combo.blockSignals(False)
+        ab_idx = self._asr_backend_combo.findData(rec.asr_backend)
+        if ab_idx >= 0:
+            self._asr_backend_combo.setCurrentIndex(ab_idx)
+        self._whisper_combo.setCurrentText(rec.whisper_model)
+        self._whisper_dev_combo.setCurrentText(rec.whisper_device)
+        self._whisper_ct_combo.setCurrentText(rec.whisper_compute_type)
+        self._llm_check.setChecked(rec.llm_enabled)
+        lb_idx = self._llm_backend_combo.findData(rec.llm_backend)
+        if lb_idx >= 0:
+            self._llm_backend_combo.setCurrentIndex(lb_idx)
+        self._refresh_embedded_model_items(select_id=rec.embedded_llm_model_id)
+        self._update_asr_backend_visibility()
+        self._update_llm_backend_visibility()
+        summary = rec.summary_ru if self._lang == "ru" else rec.summary_en
+        self._save_status.setText(tr("settings.hw_applied", self._lang, summary=summary))
+        self._mark_dirty()
+
+    def _toggle_mic_test(self) -> None:
+        if getattr(self, "_mic_test_stream", None) is not None:
+            self._stop_mic_test()
+            return
+        try:
+            import numpy as np
+            import sounddevice as sd
+
+            from localflow.audio.recorder import SAMPLE_RATE, resolve_input_device
+
+            dev_idx = resolve_input_device(
+                self._mic_combo.currentData(),
+                self._mic_combo.currentText().strip() if self._mic_combo.currentData() is not None else "",
+            )
+            self._mic_test_level = 0.0
+
+            def _cb(indata, frames, time_info, status) -> None:
+                if indata.size:
+                    rms = float(np.sqrt(np.mean(np.square(indata, dtype=np.float32))))
+                    self._mic_test_level = min(1.0, rms * 8.0)
+
+            stream = sd.InputStream(
+                samplerate=SAMPLE_RATE,
+                channels=1,
+                dtype="float32",
+                device=dev_idx,
+                blocksize=512,
+                callback=_cb,
+            )
+            stream.start()
+            self._mic_test_stream = stream
+            if getattr(self, "_mic_test_timer", None) is None:
+                timer = QTimer(self)
+                timer.setInterval(60)
+                timer.timeout.connect(self._on_mic_test_tick)
+                self._mic_test_timer = timer
+            self._mic_test_timer.start()
+            self._mic_test_btn.setText(tr("settings.mic_test_stop", self._lang))
+        except Exception as exc:
+            self._stop_mic_test()
+            self._save_status.setText(tr("settings.mic_test_error", self._lang, err=str(exc)[:60]))
+
+    def _on_mic_test_tick(self) -> None:
+        lvl = float(getattr(self, "_mic_test_level", 0.0) or 0.0)
+        self._mic_level_bar.setValue(int(round(max(0.0, min(1.0, lvl)) * 100)))
+
+    def _stop_mic_test(self) -> None:
+        timer = getattr(self, "_mic_test_timer", None)
+        if timer is not None:
+            timer.stop()
+        stream = getattr(self, "_mic_test_stream", None)
+        self._mic_test_stream = None
+        if stream is not None:
+            try:
+                stream.stop()
+                stream.close()
+            except Exception:
+                pass
+        self._mic_test_level = 0.0
+        if hasattr(self, "_mic_level_bar"):
+            self._mic_level_bar.setValue(0)
+        if hasattr(self, "_mic_test_btn"):
+            self._mic_test_btn.setText(tr("settings.mic_test_start", self._lang))
+
+    def set_asr_error_inline(self, error_text: str = "") -> None:
+        cleaned = (error_text or "").strip()
+        self._asr_error_inline_lbl.setText(cleaned[:120])
+        self._asr_retry_row.setVisible(bool(cleaned))
 
     def _refresh_tinyasr_pack_items(self, *, select_id: str | None = None) -> None:
         target_id = select_id or str(self._tinyasr_model_combo.currentData() or self._config.tinyasr_model)

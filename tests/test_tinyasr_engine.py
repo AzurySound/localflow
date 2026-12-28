@@ -322,6 +322,8 @@ def test_settings_ui_tinyasr_toggle_save_and_overflow(qtbot, tmp_path: Path) -> 
     win.show()
     win._navigate_to("settings")
     qtbot.wait(30)
+    win._advanced_toggle_btn.setChecked(True)
+    qtbot.wait(30)
 
     # Default is Whisper
     assert win._asr_backend_combo.currentData() == "whisper"

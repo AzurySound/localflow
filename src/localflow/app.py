@@ -242,6 +242,8 @@ class LocalFlowController(_MeetingControllerMixin, _DictationControllerMixin, QO
         self._meeting_session.on_speakers_updated = _on_spks
         self._meeting_session.on_warning = self._meeting_warning_signal.emit
         self._hotkey = GlobalHotkeyListener(threshold_ms=self._config.double_tap_ms)
+        if hasattr(self._hotkey, "set_hotkey_mode"):
+            self._hotkey.set_hotkey_mode(self._config.hotkey_mode)
 
         self._connect_signals()
         self._run_history_auto_cleanup()
@@ -253,8 +255,7 @@ class LocalFlowController(_MeetingControllerMixin, _DictationControllerMixin, QO
         self._load_asr_async()
 
         if not self._config.first_run_completed:
-            self._config = self._config.model_copy(update={"first_run_completed": True})
-            save_config(self._config)
+            self._settings.show_settings()
 
     def show_hub(self) -> None:
         """Bring the Hub/Settings window to the foreground (also called on second instance launch)."""
@@ -275,6 +276,17 @@ class LocalFlowController(_MeetingControllerMixin, _DictationControllerMixin, QO
                 "menu.asr_loading_model", self._lang, model=self._asr_model_short()
             )
         self._tray.set_asr_status(self._asr_status_text)
+        if hasattr(self._settings, "set_asr_live_state"):
+            label = (
+                self._asr_status_obj.model_name
+                if self._asr_status_kind == "ready" and self._asr_status_obj is not None
+                else self._asr_model_short()
+            )
+            self._settings.set_asr_live_state(
+                self._asr_status_kind,
+                label,
+                self._last_asr_error if self._asr_status_kind == "error" else "",
+            )
 
     def _apply_language(self, lang: str) -> None:
         self._lang = normalize_language(lang)
@@ -465,6 +477,7 @@ class LocalFlowController(_MeetingControllerMixin, _DictationControllerMixin, QO
         self._settings.language_preview_requested.connect(self._on_language_preview)
         self._settings.llm_download_progress_changed.connect(self._on_llm_download_progress)
         self._settings.llm_download_ended.connect(self._on_llm_download_ended)
+        self._settings.asr_retry_requested.connect(self._load_asr_async)
         try:
             self._app.styleHints().colorSchemeChanged.connect(self._on_system_theme_changed)
         except Exception:
@@ -901,6 +914,8 @@ class LocalFlowController(_MeetingControllerMixin, _DictationControllerMixin, QO
         if new_cfg.autostart_enabled != old_cfg.autostart_enabled:
             set_autostart_enabled(new_cfg.autostart_enabled)
         self._hotkey.set_threshold_ms(new_cfg.double_tap_ms)
+        if hasattr(self._hotkey, "set_hotkey_mode"):
+            self._hotkey.set_hotkey_mode(new_cfg.hotkey_mode)
         self._pill.set_live_preview_enabled(new_cfg.live_preview_enabled)
         self._polisher = self._build_polisher(new_cfg)
         self._atc_client = self._build_atc_client(new_cfg)

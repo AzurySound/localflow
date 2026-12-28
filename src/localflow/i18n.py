@@ -253,6 +253,11 @@ TRANSLATIONS: dict[LanguageCode, dict[str, str]] = {
             "List terms separated by commas or new lines. "
             "For auto-replacement use the format: typo -> correct (or →)."
         ),
+        "vocab.quick_wrong": "Misheard (optional)",
+        "vocab.quick_right": "Correct term",
+        "vocab.quick_add": "+ Add",
+        "vocab.quick_added": "Added to dictionary — press Save to keep.",
+        "history.add_to_vocab": "+ Add to Dictionary",
         # Style & Prompt page
         "style.title": "Style & Prompt",
         "style.subtitle": "Automatic style adaptation per active app and base LLM system prompt.",
@@ -273,6 +278,8 @@ TRANSLATIONS: dict[LanguageCode, dict[str, str]] = {
         "style.base_prompt_hdr": "BASE LLM PROMPT",
         "style.prompt_label": "LLM prompt:",
         "style.reset_prompt_btn": "Reset prompt",
+        "style.advanced_show": "▸ Advanced prompt & override rules",
+        "style.advanced_hide": "▾ Hide advanced prompt & override rules",
         # Style labels & pill labels
         "style.name.default": "Standard",
         "style.name.messenger_alive": "Casual (Messenger)",
@@ -294,6 +301,30 @@ TRANSLATIONS: dict[LanguageCode, dict[str, str]] = {
         "settings.title": "Settings",
         "settings.subtitle": "Whisper speech engine, local LLM, microphone, language, appearance, and Flow Bar.",
         "settings.perf_hdr": "PERFORMANCE & ASR",
+        "settings.welcome_hdr": "WELCOME TO LOCALFLOW",
+        "settings.welcome_body": (
+            "LocalFlow tuned models for your PC. Test your microphone below, then try "
+            "pressing 2× CapsLock (or Hold Right Alt) to dictate into any app."
+        ),
+        "settings.welcome_dismiss": "Got it",
+        "settings.hw_detecting": "Detecting PC hardware…",
+        "settings.hw_auto_btn": "Auto-configure for this PC",
+        "settings.hw_applied": "Applied recommended setup: {summary} — click Save.",
+        "settings.asr_retry_btn": "Retry download",
+        "settings.mic_test_start": "Test mic",
+        "settings.mic_test_stop": "Stop test",
+        "settings.mic_test_error": "Mic test failed: {err}",
+        "settings.hotkey_mode_label": "Activation:",
+        "settings.hotkey_mode_capslock": "Double-tap CapsLock (default)",
+        "settings.hotkey_mode_ralt": "Hold Right Alt (Push-to-Talk)",
+        "settings.sandbox_label": "Try it:",
+        "settings.sandbox_placeholder": "Click here and dictate a test sentence…",
+        "settings.advanced_show": "▸ Advanced settings",
+        "settings.advanced_hide": "▾ Hide advanced settings",
+        "settings.advanced_hdr": "ADVANCED ENGINE & TIMING",
+        "settings.unsaved_changes": "• Unsaved changes (Ctrl+S to save)",
+        "settings.sidebar_asr_loading": "ASR: Loading {model}…",
+        "settings.sidebar_asr_error": "ASR: Error ({model})",
         "settings.vram_label": "VRAM mode:",
         "settings.asr_engine_label": "ASR engine:",
         "settings.asr_backend_whisper": "Whisper (faster-whisper)",
@@ -705,6 +736,11 @@ TRANSLATIONS: dict[LanguageCode, dict[str, str]] = {
             "Термины перечисляйте через запятую или с новой строки. "
             "Для автозамены используйте формат: ошибка -> правильно (или →)."
         ),
+        "vocab.quick_wrong": "Как слышит ASR (опц.)",
+        "vocab.quick_right": "Правильный вариант",
+        "vocab.quick_add": "+ Добавить",
+        "vocab.quick_added": "Добавлено в словарь — нажмите «Сохранить».",
+        "history.add_to_vocab": "+ В словарь",
         # Style & Prompt page
         "style.title": "Стиль и промпт",
         "style.subtitle": "Автоматическая смена стиля по активному приложению и базовый системный промпт LLM.",
@@ -725,6 +761,8 @@ TRANSLATIONS: dict[LanguageCode, dict[str, str]] = {
         "style.base_prompt_hdr": "БАЗОВЫЙ ПРОМПТ LLM",
         "style.prompt_label": "Промпт LLM:",
         "style.reset_prompt_btn": "Сбросить промпт",
+        "style.advanced_show": "▸ Расширенные правила и промпт LLM",
+        "style.advanced_hide": "▾ Скрыть расширенные правила и промпт LLM",
         # Style labels & pill labels
         "style.name.default": "Стандартный",
         "style.name.messenger_alive": "Живой (мессенджер)",
@@ -746,6 +784,30 @@ TRANSLATIONS: dict[LanguageCode, dict[str, str]] = {
         "settings.title": "Настройки",
         "settings.subtitle": "Движок распознавания Whisper, локальная LLM, микрофон, язык, тема и поведение Flow Bar.",
         "settings.perf_hdr": "ПРОИЗВОДИТЕЛЬНОСТЬ И ASR",
+        "settings.welcome_hdr": "ДОБРО ПОЖАЛОВАТЬ В LOCALFLOW",
+        "settings.welcome_body": (
+            "LocalFlow подобрал модели под ваш ПК. Проверьте микрофон ниже, затем попробуйте "
+            "нажать 2× CapsLock (или удерживать Right Alt) для диктовки в любом окне."
+        ),
+        "settings.welcome_dismiss": "Понятно",
+        "settings.hw_detecting": "Определение железа ПК…",
+        "settings.hw_auto_btn": "Подобрать под этот ПК",
+        "settings.hw_applied": "Подобран пресет: {summary} — нажмите «Сохранить».",
+        "settings.asr_retry_btn": "Повторить загрузку",
+        "settings.mic_test_start": "Проверить мик",
+        "settings.mic_test_stop": "Стоп тест",
+        "settings.mic_test_error": "Ошибка теста мик: {err}",
+        "settings.hotkey_mode_label": "Активация:",
+        "settings.hotkey_mode_capslock": "Двойной CapsLock (по умолчанию)",
+        "settings.hotkey_mode_ralt": "Удержание Right Alt (Push-to-Talk)",
+        "settings.sandbox_label": "Проверка:",
+        "settings.sandbox_placeholder": "Нажмите сюда и продиктуйте тестовую фразу…",
+        "settings.advanced_show": "▸ Расширенные настройки",
+        "settings.advanced_hide": "▾ Скрыть расширенные настройки",
+        "settings.advanced_hdr": "РАСШИРЕННЫЕ ДВИЖКИ И ТАЙМИНГИ",
+        "settings.unsaved_changes": "• Есть несохранённые изменения (Ctrl+S)",
+        "settings.sidebar_asr_loading": "ASR: Загрузка {model}…",
+        "settings.sidebar_asr_error": "ASR: Ошибка ({model})",
         "settings.vram_label": "Режим VRAM:",
         "settings.asr_engine_label": "Движок ASR:",
         "settings.asr_backend_whisper": "Whisper (faster-whisper)",

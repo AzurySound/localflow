@@ -51,7 +51,12 @@ def test_first_run_config_uses_lightest_standalone_defaults(tmp_path: Path, monk
     assert cfg_cpu.performance_profile == "zero_vram"
 
     # Missing config.json triggers first-run standalone config
-    monkeypatch.setattr("localflow.config._detect_cuda_available", lambda: False)
+    from localflow.hardware import HardwareProfile
+
+    monkeypatch.setattr(
+        "localflow.hardware.detect_hardware",
+        lambda probe_ollama=False: HardwareProfile(has_cuda=False, vram_gb=0.0, ram_gb=16.0),
+    )
     fresh_path = tmp_path / "fresh" / "config.json"
     loaded = load_config(fresh_path)
     assert fresh_path.is_file()
@@ -402,7 +407,8 @@ def test_settings_window_embedded_backend_and_recommended_download_ui(
     assert saved.embedded_llm_model_id == RECOMMENDED_EMBEDDED_MODEL_ID
     assert saved.whisper_model == "large-v3-turbo"
 
-    # Toggle autostart & switch to Ollama backend roundtrip
+    # Toggle autostart & switch to Ollama backend roundtrip (expand Advanced to inspect Ollama URL)
+    win._advanced_toggle_btn.setChecked(True)
     win._autostart_check.setChecked(True)
     win._llm_backend_combo.setCurrentIndex(win._llm_backend_combo.findData("ollama"))
     assert win._ollama_url_edit.isVisible() is True

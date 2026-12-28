@@ -297,6 +297,7 @@ def get_whisper_models_dir(base_dir: Path | None = None) -> Path:
 
 PerformanceProfile = Literal["quality", "light_gpu", "zero_vram", "custom"]
 AsrBackend = Literal["whisper", "tinyasr"]
+HotkeyMode = Literal["double_capslock", "hold_ralt"]
 
 COMPACT_OLLAMA_PREFERENCE = (
     "qwen3.5:2b",
@@ -340,6 +341,7 @@ class AppConfig(BaseModel):
     performance_profile: PerformanceProfile = "light_gpu"
 
     # Hotkey
+    hotkey_mode: HotkeyMode = "double_capslock"
     double_tap_ms: int = Field(default=320, ge=150, le=800)
 
     # Audio
@@ -488,36 +490,32 @@ def _detect_cuda_available() -> bool:
         return False
 
 
-def create_first_run_config(*, has_cuda: bool | None = None) -> AppConfig:
-    """Create a lightweight standalone default config for a brand-new installation."""
-    cuda_ok = _detect_cuda_available() if has_cuda is None else bool(has_cuda)
-    if cuda_ok:
-        return AppConfig(
-            performance_profile="light_gpu",
-            whisper_model="small",
-            whisper_device="auto",
-            whisper_compute_type="int8_float16",
-            whisper_beam_size=2,
-            llm_enabled=True,
-            llm_backend="embedded",
-            embedded_llm_model_id="qwen25-1.5b",
-            ollama_keep_alive="10m",
-            ollama_num_ctx=4096,
-            ollama_num_gpu=None,
-            first_run_completed=False,
-        )
+def create_first_run_config(*, has_cuda: bool | None = None, hardware=None) -> AppConfig:
+    """Create a hardware-tuned standalone default config for a brand-new installation."""
+    from localflow.hardware import HardwareProfile, detect_hardware, recommend_setup
+
+    if hardware is not None:
+        hw = hardware
+    elif has_cuda is not None:
+        hw = HardwareProfile(has_cuda=bool(has_cuda), vram_gb=4.0 if has_cuda else 0.0, ram_gb=16.0)
+    else:
+        hw = detect_hardware(probe_ollama=False)
+
+    rec = recommend_setup(hw)
+    keep_alive = "10m" if rec.performance_profile in ("quality", "light_gpu") else "5m"
     return AppConfig(
-        performance_profile="zero_vram",
-        whisper_model="small",
-        whisper_device="cpu",
-        whisper_compute_type="int8",
-        whisper_beam_size=2,
-        llm_enabled=True,
-        llm_backend="embedded",
-        embedded_llm_model_id="qwen25-1.5b",
-        ollama_keep_alive="5m",
+        performance_profile=rec.performance_profile,
+        asr_backend=rec.asr_backend,
+        whisper_model=rec.whisper_model,
+        whisper_device=rec.whisper_device,
+        whisper_compute_type=rec.whisper_compute_type,
+        whisper_beam_size=rec.whisper_beam_size,
+        llm_enabled=rec.llm_enabled,
+        llm_backend=rec.llm_backend,
+        embedded_llm_model_id=rec.embedded_llm_model_id,
+        ollama_keep_alive=keep_alive,
         ollama_num_ctx=4096,
-        ollama_num_gpu=0,
+        ollama_num_gpu=0 if rec.performance_profile == "zero_vram" else None,
         first_run_completed=False,
     )
 

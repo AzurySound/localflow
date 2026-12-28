@@ -6,7 +6,7 @@ import threading
 from pathlib import Path
 
 from PySide6.QtCore import QRectF, QSize, Qt, Signal
-from PySide6.QtGui import QColor, QIcon, QPainter, QPixmap
+from PySide6.QtGui import QColor, QIcon, QKeySequence, QPainter, QPixmap, QShortcut
 from PySide6.QtWidgets import (
     QButtonGroup,
     QCheckBox,
@@ -33,6 +33,7 @@ from localflow.config import (
     is_builtin_llm_prompt,
     save_config,
 )
+from localflow.hardware import format_hardware_summary
 from localflow.i18n import (
     DEFAULT_LANGUAGE,
     LanguageCode,
@@ -139,6 +140,8 @@ class SettingsWindow(_HistoryTabMixin, _VocabStyleTabsMixin, _SettingsTabMixin, 
     history_retention_changed = Signal(AppConfig)
     llm_download_progress_changed = Signal(str, int)  # label, percent (-1 indeterminate)
     llm_download_ended = Signal()
+    asr_retry_requested = Signal()
+    _hw_detected = Signal(object)
     _models_loaded = Signal(list)
     _models_failed = Signal(str)
     _download_progress = Signal(object)
@@ -169,12 +172,21 @@ class SettingsWindow(_HistoryTabMixin, _VocabStyleTabsMixin, _SettingsTabMixin, 
         self._editing_style_key: str = "messenger_alive"
         self._download_cancel_event: threading.Event | None = None
         self._download_active = False
+        self._dirty = False
+        self._hw_profile = None
+        self._mic_test_stream = None
+        self._mic_test_timer = None
+        self._mic_test_level = 0.0
+        self._asr_live_kind = "loading"
+        self._asr_live_label = ""
+        self._asr_live_error = ""
         self._destroyed = False
         self.destroyed.connect(lambda: setattr(self, "_destroyed", True))
         self._download_label_short = ""
         self._active_dl_dest: Path | None = None
         self._check_style = CheckmarkProxyStyle(self._resolved_theme)
         self._nav_items: list[tuple[QPushButton, str]] = []
+        self._hw_detected.connect(self._on_hardware_detected)
         self._models_loaded.connect(self._on_models_loaded)
         self._models_failed.connect(self._on_models_failed)
         self._download_progress.connect(self._on_download_progress)
@@ -292,6 +304,10 @@ class SettingsWindow(_HistoryTabMixin, _VocabStyleTabsMixin, _SettingsTabMixin, 
         self.apply_theme(self._config.theme)
         self.apply_language(self._config.language)
         self._install_checkbox_styles()
+        self._wire_dirty_tracking()
+
+        save_sc = QShortcut(QKeySequence("Ctrl+S"), self)
+        save_sc.activated.connect(self._save_clicked)
 
     def _bind_text(self, widget: QWidget, key: str) -> None:
         self._i18n_texts.append((widget, key))
@@ -347,6 +363,10 @@ class SettingsWindow(_HistoryTabMixin, _VocabStyleTabsMixin, _SettingsTabMixin, 
             col = t["nav_active_fg"] if btn.isChecked() else t["nav_fg"]
             btn.setIcon(render_icon(icon_name, col, 16))
 
+    def hideEvent(self, event) -> None:  # type: ignore[override]
+        self._stop_mic_test()
+        super().hideEvent(event)
+
     def showEvent(self, event) -> None:  # type: ignore[override]
         super().showEvent(event)
         self._frameless_helper.sync_maximized_state()
@@ -389,6 +409,26 @@ class SettingsWindow(_HistoryTabMixin, _VocabStyleTabsMixin, _SettingsTabMixin, 
             ],
         )
         self._refresh_tinyasr_pack_items()
+        self._repopulate_data_combo(
+            self._hotkey_mode_combo,
+            [
+                (tr("settings.hotkey_mode_capslock", new_lang), "double_capslock"),
+                (tr("settings.hotkey_mode_ralt", new_lang), "hold_ralt"),
+            ],
+        )
+        self._advanced_toggle_btn.setText(
+            tr("settings.advanced_hide" if self._advanced_toggle_btn.isChecked() else "settings.advanced_show", new_lang)
+        )
+        self._style_advanced_toggle_btn.setText(
+            tr("style.advanced_hide" if self._style_advanced_toggle_btn.isChecked() else "style.advanced_show", new_lang)
+        )
+        self._mic_test_btn.setText(
+            tr("settings.mic_test_stop" if getattr(self, "_mic_test_stream", None) is not None else "settings.mic_test_start", new_lang)
+        )
+        if self._hw_profile is not None:
+            self._hw_banner_lbl.setText(format_hardware_summary(self._hw_profile, new_lang))
+        else:
+            self._hw_banner_lbl.setText(tr("settings.hw_detecting", new_lang))
         self._repopulate_data_combo(
             self._llm_backend_combo,
             [
@@ -615,14 +655,38 @@ class SettingsWindow(_HistoryTabMixin, _VocabStyleTabsMixin, _SettingsTabMixin, 
     def refresh_insights(self) -> None:
         self._insights_tab.refresh(self._storage.list_all(include_deleted=True))
 
+    def set_asr_live_state(self, kind: str, label: str, error: str = "") -> None:
+        """Update sidebar status dot and inline ASR error/retry row with true runtime state."""
+        self._asr_live_kind = kind
+        self._asr_live_label = label
+        self._asr_live_error = error
+        self._update_status_card(self._config)
+        self.set_asr_error_inline(error if kind == "error" else "")
+
     def _update_status_card(self, cfg: AppConfig) -> None:
         is_light = self._resolved_theme == "light"
-        asr_dot = "#059669" if is_light else "#10b981"
+        if self._asr_live_kind == "ready":
+            asr_dot = "#059669" if is_light else "#10b981"
+        elif self._asr_live_kind == "error":
+            asr_dot = "#dc2626" if is_light else "#ef4444"
+        else:
+            asr_dot = "#d97706" if is_light else "#f59e0b"
+
         llm_dot = "#7c3aed" if is_light else "#a78bfa"
         self._brand_badge.setText(PROFILE_BADGE_MAP.get(cfg.performance_profile, "LOCAL"))
-        self._status_asr_lbl.setText(
-            f"<span style='color:{asr_dot};'>●</span>  {tr('sidebar.asr_status', self._lang, model=cfg.whisper_model)}"
+
+        model_name = (
+            self._asr_live_label
+            or (f"tinyasr-{cfg.tinyasr_model}" if cfg.asr_backend == "tinyasr" else cfg.whisper_model)
         )
+        if self._asr_live_kind == "error":
+            asr_txt = tr("settings.sidebar_asr_error", self._lang, model=model_name)
+        elif self._asr_live_kind == "loading":
+            asr_txt = tr("settings.sidebar_asr_loading", self._lang, model=model_name)
+        else:
+            asr_txt = tr("sidebar.asr_status", self._lang, model=model_name)
+        self._status_asr_lbl.setText(f"<span style='color:{asr_dot};'>●</span>  {asr_txt}")
+        self._status_asr_lbl.setToolTip(self._asr_live_error if self._asr_live_kind == "error" else "")
         if cfg.llm_enabled:
             if cfg.llm_backend == "embedded":
                 spec = get_model_spec(cfg.embedded_llm_model_id)
@@ -751,6 +815,16 @@ class SettingsWindow(_HistoryTabMixin, _VocabStyleTabsMixin, _SettingsTabMixin, 
     # ------------------------------------------------------------------
 
     def sync_from_config(self, cfg: AppConfig) -> None:
+        self._syncing = True
+        try:
+            self._sync_from_config_inner(cfg)
+        finally:
+            self._syncing = False
+            self._dirty = False
+            if hasattr(self, "_save_status"):
+                self._save_status.setText("")
+
+    def _sync_from_config_inner(self, cfg: AppConfig) -> None:
         self._config = cfg
         self._language_combo.blockSignals(True)
         l_idx = self._language_combo.findData(normalize_language(cfg.language))
@@ -768,6 +842,9 @@ class SettingsWindow(_HistoryTabMixin, _VocabStyleTabsMixin, _SettingsTabMixin, 
 
         mic_idx = self._mic_combo.findData(cfg.audio_device_index)
         self._mic_combo.setCurrentIndex(mic_idx if mic_idx >= 0 else 0)
+        hm_idx = self._hotkey_mode_combo.findData(cfg.hotkey_mode)
+        self._hotkey_mode_combo.setCurrentIndex(hm_idx if hm_idx >= 0 else 0)
+        self._welcome_card.setVisible(not cfg.first_run_completed)
         self._double_tap_spin.setValue(cfg.double_tap_ms)
 
         self._whisper_combo.setCurrentText(cfg.whisper_model)
@@ -872,6 +949,7 @@ class SettingsWindow(_HistoryTabMixin, _VocabStyleTabsMixin, _SettingsTabMixin, 
                     if self._mic_combo.currentData() is not None
                     else ""
                 ),
+                "hotkey_mode": str(self._hotkey_mode_combo.currentData() or "double_capslock"),
                 "double_tap_ms": self._double_tap_spin.value(),
                 "asr_backend": str(self._asr_backend_combo.currentData() or "whisper"),
                 "tinyasr_model": str(self._tinyasr_model_combo.currentData() or "en-ru-uk"),
@@ -917,10 +995,50 @@ class SettingsWindow(_HistoryTabMixin, _VocabStyleTabsMixin, _SettingsTabMixin, 
             }
         )
         self._config = updated
-        self.apply_language(updated.language)
-        self.apply_theme(updated.theme)
+        self._syncing = True
+        try:
+            self.apply_language(updated.language)
+            self.apply_theme(updated.theme)
+        finally:
+            self._syncing = False
+            self._dirty = False
         self.config_saved.emit(updated)
         self._save_status.setText(tr("settings.saved_ok", self._lang))
+
+    def _mark_dirty(self) -> None:
+        if getattr(self, "_syncing", False):
+            return
+        self._dirty = True
+        if hasattr(self, "_save_status"):
+            self._save_status.setText(tr("settings.unsaved_changes", self._lang))
+
+    def _wire_dirty_tracking(self) -> None:
+        for cb in (
+            self._mic_combo,
+            self._hotkey_mode_combo,
+            self._profile_combo,
+            self._asr_backend_combo,
+            self._tinyasr_model_combo,
+            self._llm_backend_combo,
+            self._embedded_model_combo,
+        ):
+            cb.currentIndexChanged.connect(lambda *_: self._mark_dirty())
+        for chk in (
+            self._llm_check,
+            self._silence_auto_stop_check,
+            self._show_idle_bar_check,
+            self._live_preview_check,
+            self._sounds_check,
+            self._autostart_check,
+            self._restore_cb_check,
+            self._notetaker_auto_summary_check,
+            self._timer_cmd_check,
+            self._auto_style_check,
+            self._messenger_strip_period_check,
+        ):
+            chk.toggled.connect(lambda *_: self._mark_dirty())
+        for te in (self._vocab_edit, self._app_overrides_edit, self._prompt_edit):
+            te.textChanged.connect(self._mark_dirty)
 
     def show_and_focus(self) -> None:
         self._populate_mics()

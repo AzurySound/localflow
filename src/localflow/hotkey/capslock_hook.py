@@ -23,6 +23,7 @@ VK_CAPITAL = 0x14
 VK_ESCAPE = 0x1B
 VK_LCONTROL = 0xA2
 VK_RCONTROL = 0xA3
+VK_RMENU = 0xA5
 _CTRL_VKS = frozenset({VK_CONTROL, VK_LCONTROL, VK_RCONTROL})
 LLKHF_INJECTED = 0x00000010
 
@@ -91,6 +92,7 @@ class GlobalHotkeyListener(QObject):
         threshold_ms: int = 320,
         parent: QObject | None = None,
         *,
+        hotkey_mode: str = "double_capslock",
         ctrl_async_state_fn: Callable[[], bool] | None = None,
     ) -> None:
         super().__init__(parent)
@@ -98,6 +100,8 @@ class GlobalHotkeyListener(QObject):
         self._detector = DoubleTapDetector(threshold_ms=threshold_ms)
         self._ctrl_async_state_fn = ctrl_async_state_fn or _is_ctrl_async_down
         self._pressed_ctrl_vks: set[int] = set()
+        self._hotkey_mode = hotkey_mode if hotkey_mode in ("double_capslock", "hold_ralt") else "double_capslock"
+        self._ralt_down = False
         self._cancel_enabled = False
         self._single_tap_stop = False
         self._swallow_next_capslock_up = False
@@ -106,6 +110,13 @@ class GlobalHotkeyListener(QObject):
         self._hook_handle: wintypes.HHOOK | None = None
         self._hook_proc: HOOKPROC | None = None
         self._ready = threading.Event()
+
+    def set_hotkey_mode(self, mode: str) -> None:
+        normalized = mode if mode in ("double_capslock", "hold_ralt") else "double_capslock"
+        with self._lock:
+            self._hotkey_mode = normalized
+            self._ralt_down = False
+            self._detector.reset()
 
     def set_threshold_ms(self, threshold_ms: int) -> None:
         with self._lock:
@@ -139,6 +150,7 @@ class GlobalHotkeyListener(QObject):
         self._thread_id = None
         with self._lock:
             self._pressed_ctrl_vks.clear()
+            self._ralt_down = False
             self._swallow_next_capslock_up = False
             self._detector.reset()
 
@@ -175,7 +187,31 @@ class GlobalHotkeyListener(QObject):
                     self._pressed_ctrl_vks.discard(VK_CONTROL)
             return False
 
+        if vk_code == VK_RMENU:
+            with self._lock:
+                is_ptt = self._hotkey_mode == "hold_ralt"
+                was_down = self._ralt_down
+                if is_ptt:
+                    if is_down and not was_down:
+                        self._ralt_down = True
+                        emit_ptt = True
+                    elif is_up and was_down:
+                        self._ralt_down = False
+                        emit_ptt = True
+                    else:
+                        emit_ptt = False
+                else:
+                    emit_ptt = False
+            if is_ptt:
+                if emit_ptt:
+                    self.toggle_requested.emit()
+                return True
+            return False
+
         if vk_code == VK_CAPITAL:
+            with self._lock:
+                if self._hotkey_mode == "hold_ralt":
+                    return False
             if is_down:
                 action_to_emit: str | None = None
                 with self._lock:

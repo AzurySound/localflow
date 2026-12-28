@@ -249,8 +249,25 @@ class _HistoryTabMixin:
         self._rerun_cleanup_btn.clicked.connect(self._rerun_selected_cleanup)
         ins_layout.addWidget(self._rerun_cleanup_btn)
 
+        self._add_to_vocab_btn = QPushButton(tr("history.add_to_vocab", self._lang))
+        self._add_to_vocab_btn.setObjectName("ghostBtn")
+        self._add_to_vocab_btn.setCursor(Qt.CursorShape.PointingHandCursor)
+        self._bind_text(self._add_to_vocab_btn, "history.add_to_vocab")
+        self._add_to_vocab_btn.clicked.connect(self._send_selection_to_vocab)
+        ins_layout.addWidget(self._add_to_vocab_btn)
+
         root.addWidget(inspector)
         return w
+
+    def _send_selection_to_vocab(self) -> None:
+        cursor = self._raw_preview.textCursor()
+        selected = cursor.selectedText().replace("\u2029", " ").strip()
+        self._navigate_to("vocab")
+        if selected:
+            self._vocab_wrong_edit.setText(selected)
+            self._vocab_right_edit.setFocus()
+        else:
+            self._vocab_right_edit.setFocus()
 
     @staticmethod
     def _get_auto_delete_unit_items(lang: str | None = None) -> list[tuple[str, str]]:
