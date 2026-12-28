@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import logging
 import math
+import threading
 import time
 
 from PySide6.QtCore import QObject, QPoint, Qt, QThreadPool, QTimer, Signal
@@ -11,6 +12,7 @@ from PySide6.QtGui import QGuiApplication
 from PySide6.QtWidgets import QApplication
 
 from localflow.asr.chunked_session import ChunkedASRSession
+from localflow.asr.tinyasr_engine import TinyASREngine
 from localflow.asr.whisper_engine import ASRStatus, WhisperEngine
 from localflow.audio.loopback_recorder import MeetingAudioRecorder
 from localflow.audio.recorder import AudioRecorder, list_input_devices
@@ -35,9 +37,12 @@ from localflow.i18n import LanguageCode, normalize_language, tr
 from localflow.injector.win32_paste import Win32TextInjector
 from localflow.injector.window_context import ActiveWindowContext, get_active_window_context
 from localflow.llm.downloader import (
+    DownloadCancelledError,
     DownloadProgress,
     find_local_whisper_model_path,
+    get_tinyasr_models_dir,
     get_whisper_model_dir,
+    is_tinyasr_downloaded,
 )
 from localflow.llm.embedded_polisher import EmbeddedLlamaPolisher
 from localflow.llm.ollama_polisher import (
@@ -117,12 +122,14 @@ class LocalFlowController(_MeetingControllerMixin, _DictationControllerMixin, QO
         self._summarizing_meeting_ids: set[int] = set()
         self._asr_status_kind = "loading"
         self._asr_status_obj: ASRStatus | None = None
+        self._last_asr_error: str = ""
+        self._asr_load_cancel: threading.Event = threading.Event()
         self._asr_downloading = False
         self._asr_download_pct = -1
         self._asr_load_started_at = 0.0
         self._start_recording_when_ready = False
         self._ollama_start_prompted = False
-        self._asr_status_text = tr("menu.asr_loading_model", self._lang, model=self._config.whisper_model)
+        self._asr_status_text = tr("menu.asr_loading_model", self._lang, model=self._asr_model_short())
         recent = self._storage.list_recent(limit=1)
         self._last_dictation_text: str = recent[0].final_text if recent else ""
         self._last_raw_text: str = recent[0].raw_text if recent else ""
@@ -265,7 +272,7 @@ class LocalFlowController(_MeetingControllerMixin, _DictationControllerMixin, QO
             self._asr_status_text = tr("menu.asr_load_error", self._lang)
         else:
             self._asr_status_text = tr(
-                "menu.asr_loading_model", self._lang, model=self._config.whisper_model
+                "menu.asr_loading_model", self._lang, model=self._asr_model_short()
             )
         self._tray.set_asr_status(self._asr_status_text)
 
@@ -307,9 +314,30 @@ class LocalFlowController(_MeetingControllerMixin, _DictationControllerMixin, QO
             return cfg.embedded_llm_model_id
         return cfg.ollama_model
 
-    def _build_asr(self, cfg: AppConfig) -> WhisperEngine:
+    def _asr_model_short(self) -> str:
+        if self._config.asr_backend == "tinyasr":
+            return f"tinyasr-{self._config.tinyasr_model}"
+        return self._config.whisper_model
+
+    def _asr_display_label(self) -> str:
+        if self._config.asr_backend == "tinyasr":
+            return f"TinyASR {self._config.tinyasr_model}"
+        return f"Whisper {self._config.whisper_model}"
+
+    def _asr_download_dir(self):
+        if self._config.asr_backend == "tinyasr":
+            return get_tinyasr_models_dir()
+        return get_whisper_model_dir(self._config.whisper_model)
+
+    def _build_asr(self, cfg: AppConfig) -> WhisperEngine | TinyASREngine:
         vocab = parse_vocabulary(cfg.custom_vocabulary)
         effective_prompt = build_whisper_initial_prompt(cfg.whisper_initial_prompt, vocab)
+        if cfg.asr_backend == "tinyasr":
+            return TinyASREngine(
+                model_pack=cfg.tinyasr_model,
+                beam_size=cfg.whisper_beam_size,
+                initial_prompt=effective_prompt,
+            )
         return WhisperEngine(
             model_name=cfg.whisper_model,
             device=cfg.whisper_device,
@@ -471,22 +499,29 @@ class LocalFlowController(_MeetingControllerMixin, _DictationControllerMixin, QO
             logger.exception("Failed to run automatic history cleanup")
 
     def _load_asr_async(self) -> None:
+        self._asr_load_cancel.set()
+        cancel_ev = threading.Event()
+        self._asr_load_cancel = cancel_ev
         self._asr_load_gen += 1
         gen = self._asr_load_gen
         asr_ref = self._asr
-        model_name = self._config.whisper_model
+        model_label = self._asr_model_short()
         dl_lang = self._lang
         self._asr_status_kind = "loading"
         self._asr_status_obj = None
+        self._last_asr_error = ""
         self._asr_load_started_at = time.monotonic()
         self._refresh_asr_status_label()
 
-        needs_download = find_local_whisper_model_path(model_name) is None
+        if self._config.asr_backend == "tinyasr":
+            needs_download = not is_tinyasr_downloaded(self._config.tinyasr_model)
+        else:
+            needs_download = find_local_whisper_model_path(self._config.whisper_model) is None
         if needs_download:
             self._asr_downloading = True
             self._asr_download_pct = 0
-            dest_dir = get_whisper_model_dir(model_name)
-            label = f"Whisper {model_name}"
+            dest_dir = self._asr_download_dir()
+            label = self._asr_display_label()
             self._pill.show_downloading(label, 0)
             self._settings.set_external_download_progress(
                 label,
@@ -501,7 +536,7 @@ class LocalFlowController(_MeetingControllerMixin, _DictationControllerMixin, QO
                 )
                 self._tray.showMessage(
                     tr("onboarding.tray_title", dl_lang),
-                    tr(msg_key, dl_lang, model=model_name, path=str(get_app_data_dir())),
+                    tr(msg_key, dl_lang, model=model_label, path=str(get_app_data_dir())),
                     self._tray.MessageIcon.Information,
                     6000,
                 )
@@ -516,12 +551,19 @@ class LocalFlowController(_MeetingControllerMixin, _DictationControllerMixin, QO
                 try:
                     status = asr_ref.load(
                         on_progress=lambda prog: self._asr_download_progress.emit(gen, prog),
+                        cancel_event=cancel_ev,
                         lang=dl_lang,
                     )
                 except TypeError:
                     status = asr_ref.load()
+                if cancel_ev.is_set():
+                    return
                 self._asr_loaded.emit(gen, status)
+            except DownloadCancelledError:
+                logger.info("ASR download cancelled (gen=%d model=%s)", gen, model_label)
             except Exception as exc:
+                if cancel_ev.is_set():
+                    return
                 self._asr_failed.emit(gen, str(exc))
 
         self._pool.start(_FnWorker(_work))
@@ -532,9 +574,9 @@ class LocalFlowController(_MeetingControllerMixin, _DictationControllerMixin, QO
         self._asr_downloading = True
         pct = progress.percent if progress.total_bytes > 0 else -1
         self._asr_download_pct = pct
-        label = f"Whisper {self._config.whisper_model}"
+        label = self._asr_display_label()
         self._settings.set_external_download_progress(
-            label, progress, get_whisper_model_dir(self._config.whisper_model)
+            label, progress, self._asr_download_dir()
         )
         if self._state == AppState.IDLE:
             self._pill.show_downloading(label, pct)
@@ -588,6 +630,7 @@ class LocalFlowController(_MeetingControllerMixin, _DictationControllerMixin, QO
         self._settings.clear_external_download()
         self._asr_status_kind = "ready"
         self._asr_status_obj = status
+        self._last_asr_error = ""
         self._refresh_asr_status_label()
         if self._config.llm_enabled and self._config.ollama_warmup_on_start:
             self._pool.start(_FnWorker(self._polisher.warmup))
@@ -602,6 +645,15 @@ class LocalFlowController(_MeetingControllerMixin, _DictationControllerMixin, QO
         elif was_warming and self._state == AppState.IDLE:
             self._pill.show_notice(tr("pill.ready", self._lang), duration_ms=1400)
 
+    def _format_asr_error_for_pill(self, err: str) -> str:
+        text = (err or "").strip()
+        if (
+            self._config.asr_backend == "tinyasr"
+            and ("404" in text or "not found" in text.lower())
+        ):
+            return "TinyASR runtime not published yet (404)"
+        return text[:64]
+
     def _on_asr_failed(self, gen: int, err: str) -> None:
         if gen != self._asr_load_gen:
             return
@@ -615,12 +667,29 @@ class LocalFlowController(_MeetingControllerMixin, _DictationControllerMixin, QO
         self._settings.clear_external_download()
         self._asr_status_kind = "error"
         self._asr_status_obj = None
-        self._refresh_asr_status_label()
-        self._pill.show_notice(
-            tr("notice.asr_error", self._lang, err=err[:42]),
-            is_error=True,
-            duration_ms=3500,
+        self._last_asr_error = err
+        logger.error(
+            "ASR load/download failed (backend=%s model=%s): %s",
+            self._config.asr_backend,
+            self._asr_model_short(),
+            err,
         )
+        self._refresh_asr_status_label()
+        pill_err = self._format_asr_error_for_pill(err)
+        self._pill.show_notice(
+            tr("notice.asr_error", self._lang, err=pill_err),
+            is_error=True,
+            duration_ms=6000,
+        )
+        try:
+            self._tray.showMessage(
+                f"LocalFlow — {self._asr_display_label()}",
+                pill_err if len(err) > 240 else err,
+                self._tray.MessageIcon.Warning,
+                8000,
+            )
+        except Exception:
+            pass
 
     def _should_show_idle_bar(self) -> bool:
         return bool(self._config.show_idle_bar) and not self._snooze_timer.isActive()
@@ -804,8 +873,10 @@ class LocalFlowController(_MeetingControllerMixin, _DictationControllerMixin, QO
         old_cfg = self._config
         old_polisher = self._polisher
 
-        whisper_changed = (
-            new_cfg.whisper_model != old_cfg.whisper_model
+        asr_changed = (
+            new_cfg.asr_backend != old_cfg.asr_backend
+            or new_cfg.tinyasr_model != old_cfg.tinyasr_model
+            or new_cfg.whisper_model != old_cfg.whisper_model
             or new_cfg.whisper_device != old_cfg.whisper_device
             or new_cfg.whisper_compute_type != old_cfg.whisper_compute_type
             or new_cfg.whisper_beam_size != old_cfg.whisper_beam_size
@@ -860,7 +931,7 @@ class LocalFlowController(_MeetingControllerMixin, _DictationControllerMixin, QO
         self._meeting_window.workspace.set_expected_speakers(new_cfg.notetaker_expected_speakers)
         self._meeting_session.lang = self._lang
 
-        if whisper_changed:
+        if asr_changed:
             old_asr = self._asr
             self._asr = self._build_asr(new_cfg)
             self._meeting_session.whisper_engine = self._asr
@@ -874,6 +945,7 @@ class LocalFlowController(_MeetingControllerMixin, _DictationControllerMixin, QO
         if self._shutting_down:
             return
         self._shutting_down = True
+        self._asr_load_cancel.set()
         self._freeze_watchdog.stop()
         try:
             self._app.styleHints().colorSchemeChanged.disconnect(self._on_system_theme_changed)

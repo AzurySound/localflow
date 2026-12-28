@@ -253,9 +253,8 @@ class WhisperEngine:
         gc.collect()
 
     def set_initial_prompt(self, initial_prompt: str) -> None:
-        """Update the default Whisper initial_prompt in a thread-safe manner."""
-        with self._lock:
-            self.initial_prompt = initial_prompt
+        """Update the default Whisper initial_prompt without blocking on load/transcribe."""
+        self.initial_prompt = initial_prompt
 
     def _run_model_transcribe(
         self,

@@ -382,6 +382,14 @@ class SettingsWindow(_HistoryTabMixin, _VocabStyleTabsMixin, _SettingsTabMixin, 
         # Repopulate localized dropdowns preserving selected data values
         self._repopulate_data_combo(self._profile_combo, get_profile_items(new_lang))
         self._repopulate_data_combo(
+            self._asr_backend_combo,
+            [
+                (tr("settings.asr_backend_whisper", new_lang), "whisper"),
+                (tr("settings.asr_backend_tinyasr", new_lang), "tinyasr"),
+            ],
+        )
+        self._refresh_tinyasr_pack_items()
+        self._repopulate_data_combo(
             self._llm_backend_combo,
             [
                 (tr("settings.llm_backend_embedded", new_lang), "embedded"),
@@ -765,6 +773,10 @@ class SettingsWindow(_HistoryTabMixin, _VocabStyleTabsMixin, _SettingsTabMixin, 
         self._whisper_combo.setCurrentText(cfg.whisper_model)
         self._whisper_dev_combo.setCurrentText(cfg.whisper_device)
         self._whisper_ct_combo.setCurrentText(cfg.whisper_compute_type)
+        asr_b_idx = self._asr_backend_combo.findData(cfg.asr_backend)
+        self._asr_backend_combo.setCurrentIndex(asr_b_idx if asr_b_idx >= 0 else 0)
+        self._refresh_tinyasr_pack_items(select_id=cfg.tinyasr_model)
+        self._update_asr_backend_visibility()
 
         self._auto_style_check.setChecked(cfg.auto_style_by_app)
         self._messenger_strip_period_check.setChecked(cfg.messenger_strip_trailing_period)
@@ -861,6 +873,8 @@ class SettingsWindow(_HistoryTabMixin, _VocabStyleTabsMixin, _SettingsTabMixin, 
                     else ""
                 ),
                 "double_tap_ms": self._double_tap_spin.value(),
+                "asr_backend": str(self._asr_backend_combo.currentData() or "whisper"),
+                "tinyasr_model": str(self._tinyasr_model_combo.currentData() or "en-ru-uk"),
                 "whisper_model": self._whisper_combo.currentText().strip() or "small",
                 "whisper_device": self._whisper_dev_combo.currentText(),
                 "whisper_compute_type": self._whisper_ct_combo.currentText(),

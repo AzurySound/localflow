@@ -37,6 +37,7 @@ from localflow.llm.downloader import (
     DownloadProgress,
     download_embedded_llm_model,
     get_models_disk_usage,
+    is_tinyasr_downloaded,
 )
 from localflow.llm.model_catalog import (
     EMBEDDED_LLM_MODELS,
@@ -123,7 +124,24 @@ class _SettingsTabMixin:
         self._profile_combo.currentIndexChanged.connect(self._on_profile_combo_changed)
         self._add_form_row(perf_form, "settings.vram_label", self._profile_combo)
 
+        self._asr_backend_combo = _DropdownCombo()
+        self._configure_fluid_combo(self._asr_backend_combo, min_chars=12)
+        self._asr_backend_combo.addItem(tr("settings.asr_backend_whisper", self._lang), "whisper")
+        self._asr_backend_combo.addItem(tr("settings.asr_backend_tinyasr", self._lang), "tinyasr")
+        asr_b_idx = self._asr_backend_combo.findData(self._config.asr_backend)
+        if asr_b_idx >= 0:
+            self._asr_backend_combo.setCurrentIndex(asr_b_idx)
+        self._asr_backend_combo.currentIndexChanged.connect(self._update_asr_backend_visibility)
+        self._add_form_row(perf_form, "settings.asr_engine_label", self._asr_backend_combo)
+
+        self._whisper_panel = QWidget()
+        self._whisper_panel.setMinimumWidth(0)
+        whisper_panel_v = QVBoxLayout(self._whisper_panel)
+        whisper_panel_v.setContentsMargins(0, 0, 0, 0)
+        whisper_panel_v.setSpacing(6)
+
         whisper_row = QHBoxLayout()
+        whisper_row.setContentsMargins(0, 0, 0, 0)
         whisper_row.setSpacing(8)
         self._whisper_combo = _DropdownCombo()
         self._whisper_combo.setEditable(True)
@@ -146,13 +164,34 @@ class _SettingsTabMixin:
             self._whisper_ct_combo.addItem(ct)
         self._whisper_ct_combo.setCurrentText(self._config.whisper_compute_type)
         whisper_row.addWidget(self._whisper_ct_combo, stretch=1)
-        self._add_form_row(perf_form, "settings.whisper_label", whisper_row)
+        whisper_panel_v.addLayout(whisper_row)
 
         whisper_hint = QLabel(tr("settings.whisper_hint", self._lang))
         whisper_hint.setObjectName("mutedMeta")
         whisper_hint.setWordWrap(True)
         self._bind_text(whisper_hint, "settings.whisper_hint")
-        perf_form.addRow("", whisper_hint)
+        whisper_panel_v.addWidget(whisper_hint)
+        self._whisper_label = self._add_form_row(perf_form, "settings.whisper_label", self._whisper_panel)
+
+        self._tinyasr_panel = QWidget()
+        self._tinyasr_panel.setMinimumWidth(0)
+        tiny_panel_v = QVBoxLayout(self._tinyasr_panel)
+        tiny_panel_v.setContentsMargins(0, 0, 0, 0)
+        tiny_panel_v.setSpacing(6)
+
+        self._tinyasr_model_combo = _DropdownCombo()
+        self._configure_fluid_combo(self._tinyasr_model_combo, min_chars=12)
+        self._refresh_tinyasr_pack_items(select_id=self._config.tinyasr_model)
+        tiny_panel_v.addWidget(self._tinyasr_model_combo)
+
+        self._tinyasr_hint = QLabel(tr("settings.tinyasr_hint", self._lang))
+        self._tinyasr_hint.setObjectName("mutedMeta")
+        self._tinyasr_hint.setWordWrap(True)
+        self._bind_text(self._tinyasr_hint, "settings.tinyasr_hint")
+        tiny_panel_v.addWidget(self._tinyasr_hint)
+        self._tinyasr_label = self._add_form_row(perf_form, "settings.tinyasr_pack_label", self._tinyasr_panel)
+
+        self._update_asr_backend_visibility()
         cards_layout.addWidget(perf_card)
 
         # Card 2: Audio & Hotkey
@@ -459,6 +498,8 @@ class _SettingsTabMixin:
             storage_row.addWidget(self._portable_badge)
         self._storage_path_lbl = QLabel(str(get_app_data_dir()))
         self._storage_path_lbl.setObjectName("mutedMeta")
+        self._storage_path_lbl.setMinimumWidth(0)
+        self._storage_path_lbl.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Preferred)
         self._storage_path_lbl.setWordWrap(True)
         self._storage_path_lbl.setTextInteractionFlags(Qt.TextInteractionFlag.TextSelectableByMouse)
         storage_row.addWidget(self._storage_path_lbl, stretch=1)
@@ -476,6 +517,8 @@ class _SettingsTabMixin:
         log_row.setSpacing(8)
         self._log_path_lbl = QLabel(str(get_log_path()))
         self._log_path_lbl.setObjectName("mutedMeta")
+        self._log_path_lbl.setMinimumWidth(0)
+        self._log_path_lbl.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Preferred)
         self._log_path_lbl.setWordWrap(True)
         self._log_path_lbl.setTextInteractionFlags(Qt.TextInteractionFlag.TextSelectableByMouse)
         log_row.addWidget(self._log_path_lbl, stretch=1)
@@ -660,6 +703,24 @@ class _SettingsTabMixin:
             tr("settings.preset_applied", self._lang, name=self._profile_combo.currentText())
         )
 
+
+    def _refresh_tinyasr_pack_items(self, *, select_id: str | None = None) -> None:
+        target_id = select_id or str(self._tinyasr_model_combo.currentData() or self._config.tinyasr_model)
+        self._tinyasr_model_combo.blockSignals(True)
+        self._tinyasr_model_combo.clear()
+        status = "✓" if is_tinyasr_downloaded("en-ru-uk") else "↓"
+        label = tr("settings.tinyasr_pack_en_ru_uk", self._lang)
+        self._tinyasr_model_combo.addItem(f"{status} {label}", "en-ru-uk")
+        idx = self._tinyasr_model_combo.findData(target_id)
+        self._tinyasr_model_combo.setCurrentIndex(idx if idx >= 0 else 0)
+        self._tinyasr_model_combo.blockSignals(False)
+
+    def _update_asr_backend_visibility(self) -> None:
+        is_tiny = self._asr_backend_combo.currentData() == "tinyasr"
+        self._whisper_label.setVisible(not is_tiny)
+        self._whisper_panel.setVisible(not is_tiny)
+        self._tinyasr_label.setVisible(is_tiny)
+        self._tinyasr_panel.setVisible(is_tiny)
 
     def _update_llm_backend_visibility(self) -> None:
         is_embedded = self._llm_backend_combo.currentData() == "embedded"

@@ -295,6 +295,15 @@ TRANSLATIONS: dict[LanguageCode, dict[str, str]] = {
         "settings.subtitle": "Whisper speech engine, local LLM, microphone, language, appearance, and Flow Bar.",
         "settings.perf_hdr": "PERFORMANCE & ASR",
         "settings.vram_label": "VRAM mode:",
+        "settings.asr_engine_label": "ASR engine:",
+        "settings.asr_backend_whisper": "Whisper (faster-whisper)",
+        "settings.asr_backend_tinyasr": "TinyASR (Telegram · ~38 MB · 0 VRAM)",
+        "settings.tinyasr_pack_label": "TinyASR pack:",
+        "settings.tinyasr_pack_en_ru_uk": "EN / RU / UK (~34 MB)",
+        "settings.tinyasr_hint": (
+            "Optional CPU-only engine powered by Telegram TinyASR (GPL-3.0 runtime). "
+            "Downloads tinyasr.dll and model files (~38 MB) on first use."
+        ),
         "settings.whisper_label": "Whisper:",
         "settings.whisper_hint": (
             "Default for a quick start: small (~460 MB). "
@@ -454,6 +463,10 @@ TRANSLATIONS: dict[LanguageCode, dict[str, str]] = {
         "dl.stage_llama": "Downloading LLM engine (llama.cpp)",
         "dl.stage_extract_llama": "Extracting LLM engine...",
         "dl.stage_model": "Downloading {name}",
+        "dl.stage_tinyasr_runtime": "Downloading TinyASR runtime",
+        "dl.stage_tinyasr_model": "Downloading TinyASR ({name})",
+        "dl.stage_tinyasr_vad": "Downloading Silero VAD",
+        "dl.stage_tinyasr_lid": "Downloading TinyLID",
         # First-run onboarding & storage info
         "onboarding.tray_title": "LocalFlow — First-time setup",
         "onboarding.tray_whisper_portable": "Downloading Whisper {model} into portable folder ({path}). Click the pill for details.",
@@ -734,6 +747,15 @@ TRANSLATIONS: dict[LanguageCode, dict[str, str]] = {
         "settings.subtitle": "Движок распознавания Whisper, локальная LLM, микрофон, язык, тема и поведение Flow Bar.",
         "settings.perf_hdr": "ПРОИЗВОДИТЕЛЬНОСТЬ И ASR",
         "settings.vram_label": "Режим VRAM:",
+        "settings.asr_engine_label": "Движок ASR:",
+        "settings.asr_backend_whisper": "Whisper (faster-whisper)",
+        "settings.asr_backend_tinyasr": "TinyASR (Telegram · ~38 MB · 0 VRAM)",
+        "settings.tinyasr_pack_label": "Пакет TinyASR:",
+        "settings.tinyasr_pack_en_ru_uk": "EN / RU / UK (~34 MB)",
+        "settings.tinyasr_hint": (
+            "Опциональный CPU-движок на базе Telegram TinyASR (рантайм GPL-3.0). "
+            "При первом выборе скачает tinyasr.dll и файлы модели (~38 MB)."
+        ),
         "settings.whisper_label": "Whisper:",
         "settings.whisper_hint": (
             "По умолчанию для быстрого старта: small (~460 MB). "
@@ -893,6 +915,10 @@ TRANSLATIONS: dict[LanguageCode, dict[str, str]] = {
         "dl.stage_llama": "Загрузка движка LLM (llama.cpp)",
         "dl.stage_extract_llama": "Распаковка движка LLM...",
         "dl.stage_model": "Загрузка {name}",
+        "dl.stage_tinyasr_runtime": "Загрузка рантайма TinyASR",
+        "dl.stage_tinyasr_model": "Загрузка TinyASR ({name})",
+        "dl.stage_tinyasr_vad": "Загрузка Silero VAD",
+        "dl.stage_tinyasr_lid": "Загрузка TinyLID",
         # First-run onboarding & storage info
         "onboarding.tray_title": "LocalFlow — Первичная настройка",
         "onboarding.tray_whisper_portable": "Загружается модель Whisper {model} в портативную папку ({path}). Нажмите на пилюлю для подробностей.",

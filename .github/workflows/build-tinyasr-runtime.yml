@@ -1,0 +1,107 @@
+name: Build TinyASR Runtime (Windows x64)
+
+on:
+  workflow_dispatch:
+    inputs:
+      release_tag:
+        description: "GitHub Release tag to publish tinyasr-win-x64.zip"
+        required: false
+        default: "tinyasr-runtime-v1"
+        type: string
+      tinyasr_ref:
+        description: "Git commit SHA, tag, or branch of dkaraush/tinyasr to build"
+        required: false
+        default: "main"
+        type: string
+  push:
+    tags:
+      - "tinyasr-runtime-*"
+
+permissions:
+  contents: write
+
+jobs:
+  build-win-x64:
+    runs-on: windows-latest
+    steps:
+      - name: Install Rust toolchain (stable)
+        uses: dtolnay/rust-toolchain@stable
+
+      - name: Clone dkaraush/tinyasr
+        shell: pwsh
+        run: |
+          $ref = "${{ inputs.tinyasr_ref || 'main' }}"
+          git clone https://github.com/dkaraush/tinyasr.git tinyasr-src
+          git -C tinyasr-src checkout $ref
+          $sha = (git -C tinyasr-src rev-parse HEAD).Trim()
+          "TINYASR_COMMIT=$sha" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
+          Write-Host "Checked out dkaraush/tinyasr @ $sha"
+
+      - name: Enable cdylib crate-type in Cargo.toml
+        shell: pwsh
+        run: |
+          $cargoPath = "tinyasr-src/Cargo.toml"
+          $content = Get-Content -Raw -Path $cargoPath
+          if ($content -match 'crate-type\s*=\s*\[[^\]]*\]') {
+            $updated = [regex]::Replace(
+              $content,
+              'crate-type\s*=\s*\[[^\]]*\]',
+              'crate-type = ["rlib", "cdylib", "staticlib"]'
+            )
+            Set-Content -Path $cargoPath -Value $updated -NoNewline
+          } else {
+            throw "Could not find crate-type entry in $cargoPath"
+          }
+          Select-String -Path $cargoPath -Pattern 'crate-type'
+
+      - name: Build tinyasr.dll (release, c-api)
+        shell: pwsh
+        working-directory: tinyasr-src
+        run: |
+          cargo build --release --features c-api
+
+      - name: Smoke-test exported C API symbols in tinyasr.dll
+        shell: pwsh
+        run: |
+          python -c @"
+          import ctypes, os, sys
+          dll = os.path.abspath('tinyasr-src/target/release/tinyasr.dll')
+          lib = ctypes.CDLL(dll)
+          required = [
+              'tinyasr_load_file', 'tinyasr_set_threads', 'tinyasr_free',
+              'tinyasr_file_new', 'tinyasr_file_set_context', 'tinyasr_file_push',
+              'tinyasr_file_finish', 'tinyasr_file_next', 'tinyasr_file_free',
+              'tinylid_load', 'tinylid_set_vad', 'tinylid_set_threads',
+              'tinylid_detect', 'tinylid_free',
+          ]
+          missing = [name for name in required if not hasattr(lib, name)]
+          if missing:
+              sys.exit(f'Missing exported symbols in tinyasr.dll: {missing}')
+          print(f'Verified {len(required)} exported symbols in {dll}')
+          "@
+
+      - name: Package tinyasr-win-x64.zip and SHA256SUMS.txt
+        shell: pwsh
+        run: |
+          $stage = "tinyasr-dist"
+          New-Item -ItemType Directory -Force -Path $stage | Out-Null
+          Copy-Item "tinyasr-src/target/release/tinyasr.dll" "$stage/tinyasr.dll" -Force
+          if (Test-Path "tinyasr-src/LICENSE") {
+            Copy-Item "tinyasr-src/LICENSE" "$stage/LICENSE" -Force
+          }
+          Compress-Archive -Path "$stage/*" -DestinationPath "tinyasr-win-x64.zip" -Force
+          $hash = (Get-FileHash -Algorithm SHA256 -Path "tinyasr-win-x64.zip").Hash.ToLower()
+          "$hash  tinyasr-win-x64.zip" | Out-File -FilePath "SHA256SUMS.txt" -Encoding ascii
+          Get-Content "SHA256SUMS.txt"
+
+      - name: Publish release asset
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: ${{ inputs.release_tag || github.ref_name || 'tinyasr-runtime-v1' }}
+          name: "TinyASR Runtime (${{ inputs.release_tag || github.ref_name || 'tinyasr-runtime-v1' }})"
+          body: |
+            Optional prebuilt Windows x64 `tinyasr.dll` compiled from [dkaraush/tinyasr](https://github.com/dkaraush/tinyasr) (commit `${{ env.TINYASR_COMMIT }}`, GPL-3.0-or-later) with `--features c-api`.
+            Downloaded on demand by LocalFlow when TinyASR is selected in Settings.
+          files: |
+            tinyasr-win-x64.zip
+            SHA256SUMS.txt

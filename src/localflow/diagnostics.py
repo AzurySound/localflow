@@ -271,6 +271,7 @@ def build_diagnostics_summary(
         f"LocalFlow v{__version__}",
         f"OS: {platform.platform()}",
         f"Python: {platform.python_version()}",
+        f"ASR: backend={getattr(config, 'asr_backend', 'whisper')} tinyasr={getattr(config, 'tinyasr_model', 'en-ru-uk')}",
         f"Whisper: {getattr(config, 'whisper_model', '?')} (device={getattr(config, 'whisper_device', '?')}, compute={getattr(config, 'whisper_compute_type', '?')})",
         f"LLM: enabled={getattr(config, 'llm_enabled', '?')} backend={getattr(config, 'llm_backend', '?')} ollama={getattr(config, 'ollama_model', '?')} embedded={getattr(config, 'embedded_llm_model_id', '?')}",
         f"Mic: index={getattr(config, 'audio_device_index', None)} name={getattr(config, 'audio_device_name', '')!r}",

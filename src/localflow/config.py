@@ -296,6 +296,7 @@ def get_whisper_models_dir(base_dir: Path | None = None) -> Path:
 
 
 PerformanceProfile = Literal["quality", "light_gpu", "zero_vram", "custom"]
+AsrBackend = Literal["whisper", "tinyasr"]
 
 COMPACT_OLLAMA_PREFERENCE = (
     "qwen3.5:2b",
@@ -347,6 +348,8 @@ class AppConfig(BaseModel):
     min_duration_sec: float = Field(default=0.25, ge=0.1, le=2.0)
 
     # ASR
+    asr_backend: AsrBackend = "whisper"
+    tinyasr_model: str = "en-ru-uk"
     whisper_model: str = "large-v3-turbo"
     whisper_device: Literal["auto", "cuda", "cpu"] = "auto"
     whisper_compute_type: Literal["auto", "float16", "int8_float16", "int8"] = "int8_float16"

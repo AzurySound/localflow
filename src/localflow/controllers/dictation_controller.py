@@ -255,7 +255,14 @@ class _DictationControllerMixin:
         if not self._asr.status.ready:
             if self._asr_downloading:
                 self._pill.show_downloading(
-                    f"Whisper {self._config.whisper_model}", self._asr_download_pct
+                    self._asr_display_label(), self._asr_download_pct
+                )
+            elif self._asr_status_kind == "error":
+                pill_err = self._format_asr_error_for_pill(self._last_asr_error)
+                self._pill.show_notice(
+                    tr("notice.asr_error", self._lang, err=pill_err),
+                    is_error=True,
+                    duration_ms=5000,
                 )
             else:
                 self._pill.show_notice(
@@ -356,7 +363,14 @@ class _DictationControllerMixin:
         if not self._asr.status.ready:
             if self._asr_downloading:
                 self._pill.show_downloading(
-                    f"Whisper {self._config.whisper_model}", self._asr_download_pct
+                    self._asr_display_label(), self._asr_download_pct
+                )
+            elif self._asr_status_kind == "error":
+                pill_err = self._format_asr_error_for_pill(self._last_asr_error)
+                self._pill.show_notice(
+                    tr("notice.asr_error", self._lang, err=pill_err),
+                    is_error=True,
+                    duration_ms=5000,
                 )
             else:
                 self._start_recording_when_ready = True

@@ -2,7 +2,9 @@
 
 from __future__ import annotations
 
+import gzip
 import os
+import sys
 import threading
 import time
 import zipfile
@@ -555,12 +557,13 @@ def download_diarization_model(
 
 
 def get_models_disk_usage(base_dir: Path | None = None) -> tuple[int, list[Path]]:
-    """Return (total_bytes, gguf_files) across local LLM and Whisper model directories."""
+    """Return (total_bytes, gguf_files) across local LLM, Whisper, and TinyASR model directories."""
     from localflow.config import get_app_data_dir, get_whisper_models_dir
 
     root = base_dir or get_app_data_dir()
     llm_dir = root / "models" / "llm"
     whisper_dir = get_whisper_models_dir(root)
+    tinyasr_dir = root / "models" / "tinyasr"
     total_bytes = 0
     gguf_files: list[Path] = []
     if llm_dir.is_dir():
@@ -571,11 +574,249 @@ def get_models_disk_usage(base_dir: Path | None = None) -> tuple[int, list[Path]
                     total_bytes += f.stat().st_size
                 except OSError:
                     pass
-    if whisper_dir.is_dir():
-        for f in whisper_dir.rglob("*"):
-            if f.is_file():
-                try:
-                    total_bytes += f.stat().st_size
-                except OSError:
-                    pass
+    for extra_dir in (whisper_dir, tinyasr_dir):
+        if extra_dir.is_dir():
+            for f in extra_dir.rglob("*"):
+                if f.is_file():
+                    try:
+                        total_bytes += f.stat().st_size
+                    except OSError:
+                        pass
     return total_bytes, gguf_files
+
+
+# ---------------------------------------------------------------------------
+# Telegram TinyASR runtime (tinyasr.dll) & quantized model packs
+# ---------------------------------------------------------------------------
+
+TINYASR_RUNTIME_URL = (
+    "https://github.com/AzurySound/localflow/releases/download/tinyasr-runtime-v1/tinyasr-win-x64.zip"
+)
+TINYASR_HF_BASE = "https://huggingface.co/TelegramMessenger/TinyASR/resolve/main/models"
+TINYASR_MODEL_PACKS: dict[str, tuple[str, str, int]] = {
+    "en-ru-uk": ("en-ru-uk.tzf.gz", "en-ru-uk.tzf", 34),
+}
+TINYASR_VAD_FILES = ("silero_vad.onnx.gz", "silero_vad.onnx")
+TINYASR_LID_FILES = ("tinylid.bin.gz", "tinylid.bin")
+
+
+def get_tinyasr_models_dir(base_dir: Path | None = None) -> Path:
+    """Return directory where TinyASR model files are stored locally."""
+    from localflow.config import get_app_data_dir
+
+    root = base_dir or get_app_data_dir()
+    path = root / "models" / "tinyasr"
+    path.mkdir(parents=True, exist_ok=True)
+    return path
+
+
+def get_tinyasr_runtime_dir(base_dir: Path | None = None) -> Path:
+    """Return directory where optional TinyASR runtime DLL is stored."""
+    from localflow.config import get_app_data_dir
+
+    root = base_dir or get_app_data_dir()
+    path = root / "runtime" / "tinyasr"
+    path.mkdir(parents=True, exist_ok=True)
+    return path
+
+
+def find_tinyasr_runtime_path(base_dir: Path | None = None) -> Path | None:
+    """Locate tinyasr.dll in local data dir or beside frozen executable."""
+    from localflow.config import get_app_data_dir
+
+    root = base_dir or get_app_data_dir()
+    candidates = [root / "runtime" / "tinyasr" / "tinyasr.dll"]
+    if base_dir is None and getattr(sys, "frozen", False):
+        candidates.append(Path(sys.executable).resolve().parent / "runtime" / "tinyasr" / "tinyasr.dll")
+    for candidate in candidates:
+        if candidate.is_file() and candidate.stat().st_size > 0:
+            return candidate
+    return None
+
+
+def get_tinyasr_pack_paths(
+    model_pack: str = "en-ru-uk",
+    base_dir: Path | None = None,
+) -> tuple[Path, Path, Path]:
+    """Return expected local paths for (asr_tzf, vad_onnx, lid_bin)."""
+    pack_key = model_pack if model_pack in TINYASR_MODEL_PACKS else "en-ru-uk"
+    _gz_name, local_name, _approx_mb = TINYASR_MODEL_PACKS[pack_key]
+    models_dir = get_tinyasr_models_dir(base_dir)
+    return (
+        models_dir / local_name,
+        models_dir / TINYASR_VAD_FILES[1],
+        models_dir / TINYASR_LID_FILES[1],
+    )
+
+
+def is_tinyasr_downloaded(
+    model_pack: str = "en-ru-uk",
+    base_dir: Path | None = None,
+) -> bool:
+    """Return True when tinyasr.dll and all required model files are present and non-empty."""
+    if find_tinyasr_runtime_path(base_dir) is None:
+        return False
+    asr_path, vad_path, lid_path = get_tinyasr_pack_paths(model_pack, base_dir)
+    return all(p.is_file() and p.stat().st_size > 0 for p in (asr_path, vad_path, lid_path))
+
+
+def _download_and_gunzip(
+    url: str,
+    dest_path: Path,
+    *,
+    stage: str,
+    on_progress: ProgressCallback | None = None,
+    cancel_event: threading.Event | None = None,
+    client: httpx.Client | None = None,
+) -> Path:
+    """Download a .gz asset, stream-decompress into a temp file, atomically replace dest_path."""
+    gz_path = dest_path.with_name(dest_path.name + ".gz")
+    tmp_path = dest_path.with_name(dest_path.name + ".tmp")
+    try:
+        download_file(
+            url,
+            gz_path,
+            stage=stage,
+            on_progress=on_progress,
+            cancel_event=cancel_event,
+            client=client,
+        )
+        if cancel_event is not None and cancel_event.is_set():
+            raise DownloadCancelledError("Download cancelled")
+        dest_path.parent.mkdir(parents=True, exist_ok=True)
+        with gzip.open(gz_path, "rb") as src, tmp_path.open("wb") as dst:
+            while True:
+                if cancel_event is not None and cancel_event.is_set():
+                    raise DownloadCancelledError("Download cancelled")
+                buf = src.read(262_144)
+                if not buf:
+                    break
+                dst.write(buf)
+        tmp_path.replace(dest_path)
+        return dest_path
+    finally:
+        gz_path.unlink(missing_ok=True)
+        tmp_path.unlink(missing_ok=True)
+
+
+def download_tinyasr_runtime(
+    *,
+    base_dir: Path | None = None,
+    on_progress: ProgressCallback | None = None,
+    cancel_event: threading.Event | None = None,
+    client: httpx.Client | None = None,
+    lang: str | None = None,
+) -> Path:
+    """Download and extract tinyasr.dll (+ LICENSE) from the optional GitHub Release asset."""
+    existing = find_tinyasr_runtime_path(base_dir)
+    if existing is not None:
+        return existing
+
+    runtime_dir = get_tinyasr_runtime_dir(base_dir)
+    archive_path = runtime_dir / "tinyasr-win-x64.zip"
+    try:
+        download_file(
+            TINYASR_RUNTIME_URL,
+            archive_path,
+            stage=tr("dl.stage_tinyasr_runtime", lang),
+            on_progress=on_progress,
+            cancel_event=cancel_event,
+            client=client,
+        )
+        if cancel_event is not None and cancel_event.is_set():
+            raise DownloadCancelledError("Download cancelled")
+
+        extracted_dll: Path | None = None
+        with zipfile.ZipFile(archive_path, "r") as zf:
+            for member in zf.infolist():
+                if member.is_dir():
+                    continue
+                fname = Path(member.filename).name
+                low = fname.lower()
+                if low == "tinyasr.dll" or low == "license":
+                    target = runtime_dir / fname
+                    tmp = runtime_dir / (fname + ".tmp")
+                    try:
+                        with zf.open(member, "r") as src, tmp.open("wb") as dst:
+                            while True:
+                                buf = src.read(262_144)
+                                if not buf:
+                                    break
+                                dst.write(buf)
+                        tmp.replace(target)
+                    finally:
+                        tmp.unlink(missing_ok=True)
+                    if low == "tinyasr.dll":
+                        extracted_dll = target
+        if extracted_dll is None or not extracted_dll.is_file():
+            raise RuntimeError("tinyasr.dll not found inside downloaded TinyASR archive")
+        return extracted_dll
+    finally:
+        archive_path.unlink(missing_ok=True)
+
+
+def download_tinyasr_bundle(
+    model_pack: str = "en-ru-uk",
+    *,
+    base_dir: Path | None = None,
+    on_progress: ProgressCallback | None = None,
+    cancel_event: threading.Event | None = None,
+    client: httpx.Client | None = None,
+    lang: str | None = None,
+) -> tuple[Path, Path, Path, Path]:
+    """Download missing TinyASR runtime DLL and model files, returning (dll, asr, vad, lid)."""
+    pack_key = model_pack if model_pack in TINYASR_MODEL_PACKS else "en-ru-uk"
+    gz_name, _local_name, _approx_mb = TINYASR_MODEL_PACKS[pack_key]
+    asr_path, vad_path, lid_path = get_tinyasr_pack_paths(pack_key, base_dir)
+
+    owns_client = client is None
+    http = client or httpx.Client(
+        timeout=httpx.Timeout(connect=20.0, read=60.0, write=30.0, pool=20.0),
+        follow_redirects=True,
+        trust_env=True,
+    )
+    try:
+        dll_path = find_tinyasr_runtime_path(base_dir)
+        if dll_path is None:
+            dll_path = download_tinyasr_runtime(
+                base_dir=base_dir,
+                on_progress=on_progress,
+                cancel_event=cancel_event,
+                client=http,
+                lang=lang,
+            )
+
+        if not (asr_path.is_file() and asr_path.stat().st_size > 0):
+            _download_and_gunzip(
+                f"{TINYASR_HF_BASE}/{gz_name}",
+                asr_path,
+                stage=tr("dl.stage_tinyasr_model", lang, name=pack_key),
+                on_progress=on_progress,
+                cancel_event=cancel_event,
+                client=http,
+            )
+
+        if not (vad_path.is_file() and vad_path.stat().st_size > 0):
+            _download_and_gunzip(
+                f"{TINYASR_HF_BASE}/{TINYASR_VAD_FILES[0]}",
+                vad_path,
+                stage=tr("dl.stage_tinyasr_vad", lang),
+                on_progress=on_progress,
+                cancel_event=cancel_event,
+                client=http,
+            )
+
+        if not (lid_path.is_file() and lid_path.stat().st_size > 0):
+            _download_and_gunzip(
+                f"{TINYASR_HF_BASE}/{TINYASR_LID_FILES[0]}",
+                lid_path,
+                stage=tr("dl.stage_tinyasr_lid", lang),
+                on_progress=on_progress,
+                cancel_event=cancel_event,
+                client=http,
+            )
+
+        return dll_path, asr_path, vad_path, lid_path
+    finally:
+        if owns_client:
+            http.close()
